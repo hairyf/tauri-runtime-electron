@@ -15,7 +15,7 @@ tauri = ["dep:tauri"]
 devtools = ["tauri-runtime/devtools"]
 
 [build-dependencies]
-electron-rs = { git = "https://github.com/hairyf/electron-rs.git", rev = "a860166864382a86df7c8caf0eeee0003fe19daa" }
+electron-rs = { git = "https://github.com/hairyf/electron-rs.git", rev = "59c7a19191c4a177ec74fc2f4a7d0e5aa8993b66" }
 json-patch = { version = "4", default-features = false }
 serde_json = "1"
 tauri-utils = { version = "2.10", features = ["config-json5", "config-toml"] }
@@ -46,7 +46,7 @@ path = "build_support.rs"
 tauri = { version = "2", default-features = false, features = ["unstable"], optional = true }
 tauri-runtime = "2.12"
 tauri-utils = { version = "2.10", features = ["resources"] }
-electron-rs = { git = "https://github.com/hairyf/electron-rs.git", rev = "a860166864382a86df7c8caf0eeee0003fe19daa" }
+electron-rs = { git = "https://github.com/hairyf/electron-rs.git", rev = "59c7a19191c4a177ec74fc2f4a7d0e5aa8993b66" }
 http = "1"
 log = "0.4"
 cookie = "0.18"
