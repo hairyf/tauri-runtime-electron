@@ -43,6 +43,27 @@ impl Window {
   }
 }
 
+/// Runs `task` on the window's main thread with the Electron route bound to it.
+///
+/// The route is a thread-local scoped to the scheduled task, so `task` must not
+/// outlive it; the result crosses back through a bounded channel.
+fn on_window_target<R: Send + 'static>(
+  window: &tauri::Window<ElectronRuntime>,
+  task: impl FnOnce(EffectsTarget) -> std::io::Result<R> + Send + 'static,
+) -> tauri::Result<R> {
+  let (tx, rx) = sync_channel(1);
+  window.run_on_main_thread(move || {
+    let target: Option<EffectsTarget> = EFFECTS_TARGET.with(|slot| slot.borrow().clone());
+    let result = target
+      .ok_or_else(|| std::io::Error::other("Electron window route is unavailable"))
+      .and_then(task);
+    let _ = tx.send(result);
+  })?;
+  rx.recv_timeout(IPC_TIMEOUT)
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "Electron window task did not finish before timeout"))?
+    .map_err(Into::into)
+}
+
 /// Applies effects to an existing official Tauri window on this runtime.
 /// The scheduled task is scoped to that window and Electron connection.
 pub fn set_effects<E: Into<Option<WindowEffectsConfig>>>(
@@ -51,17 +72,7 @@ pub fn set_effects<E: Into<Option<WindowEffectsConfig>>>(
 ) -> tauri::Result<()> {
   let effects = effects.into();
   let material = background_material(effects.as_ref())?;
-  let (tx, rx) = sync_channel(1);
-  window.run_on_main_thread(move || {
-    let target: Option<EffectsTarget> = EFFECTS_TARGET.with(|slot| slot.borrow().clone());
-    let result = target
-      .ok_or_else(|| std::io::Error::other("Electron window route is unavailable"))
-      .and_then(|target| target.apply(material));
-    let _ = tx.send(result);
-  })?;
-  rx.recv_timeout(IPC_TIMEOUT)
-    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "Electron window task did not finish before timeout"))?
-    .map_err(Into::into)
+  on_window_target(window, move |target| target.apply(material))
 }
 
 /// Clears effects on an existing official Tauri window.
@@ -85,23 +96,13 @@ pub fn popup_context_menu(
   on_command: impl Fn(tauri::menu::MenuId) + Send + 'static,
 ) -> tauri::Result<()> {
   let (items, lookup) = menu_items(menu)?;
-  let (tx, rx) = sync_channel(1);
-  window.run_on_main_thread(move || {
-    let target: Option<EffectsTarget> = EFFECTS_TARGET.with(|slot| slot.borrow().clone());
-    let result = target
-      .ok_or_else(|| std::io::Error::other("Electron window route is unavailable"))
-      .and_then(|target| {
-        target.popup_menu(items, move |command| {
-          if let Some(id) = lookup.get(&command) {
-            on_command(tauri::menu::MenuId::new(id));
-          }
-        })
-      });
-    let _ = tx.send(result);
-  })?;
-  rx.recv_timeout(IPC_TIMEOUT)
-    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "Electron window task did not finish before timeout"))?
-    .map_err(Into::into)
+  on_window_target(window, move |target| {
+    target.popup_menu(items, move |command| {
+      if let Some(id) = lookup.get(&command) {
+        on_command(tauri::menu::MenuId::new(id));
+      }
+    })
+  })
 }
 
 /// Flattens a Tauri menu into the items Electron's `Menu.popup` accepts, plus the

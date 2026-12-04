@@ -57,6 +57,18 @@ impl ElectronWebviewDispatcher {
     self.last_evaluated_script.lock().unwrap().clone()
   }
 
+  /// Runs a request whose answer carries no data.
+  fn unit<R: RpcRequest>(&self, request: R) -> Result<()> {
+    self.webview_call(request).map(|_| ())
+  }
+
+  /// Records the script Tauri last evaluated on this webview.
+  fn remember_script<S: Into<String>>(&self, script: S) -> String {
+    let script = script.into();
+    self.last_evaluated_script.lock().unwrap().replace(script.clone());
+    script
+  }
+
   /// Queries the guest's physical-pixel rect from the Electron side.
   fn rectangle(&self) -> Result<tauri_runtime::dpi::Rect> {
     let bounds = self.webview_call(rpc::WebviewBounds {
@@ -73,11 +85,7 @@ impl ElectronWebviewDispatcher {
   // Tauri 2's `WebviewDispatch` has no history methods (the webview plugin drives
   // them through `eval`), so these stay inherent for direct use.
   pub fn go_back(&self) -> Result<()> {
-    self
-      .webview_call(rpc::WebviewGoBack {
-        webview_id: self.id,
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewGoBack { webview_id: self.id })
   }
 
   pub fn can_go_back(&self) -> Result<bool> {
@@ -87,11 +95,9 @@ impl ElectronWebviewDispatcher {
   }
 
   pub fn go_forward(&self) -> Result<()> {
-    self
-      .webview_call(rpc::WebviewGoForward {
-        webview_id: self.id,
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewGoForward {
+      webview_id: self.id,
+    })
   }
 
   pub fn can_go_forward(&self) -> Result<bool> {
@@ -157,21 +163,14 @@ impl<T: UserEvent> WebviewDispatch<T> for ElectronWebviewDispatcher {
   }
 
   fn set_zoom(&self, scale_factor: f64) -> Result<()> {
-    self
-      .webview_call(rpc::WebviewSetZoom {
-        webview_id: self.id,
-        scale_factor,
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewSetZoom {
+      webview_id: self.id,
+      scale_factor,
+    })
   }
 
   fn eval_script<S: Into<String>>(&self, script: S) -> Result<()> {
-    let script = script.into();
-    self
-      .last_evaluated_script
-      .lock()
-      .unwrap()
-      .replace(script.clone());
+    let script = self.remember_script(script);
     // Fire and forget: Tauri evaluates scripts from its event loop (channel
     // sends, event emitters), so a page that is busy for longer than
     // `IPC_TIMEOUT` must not block window events and IPC handling behind it.
@@ -191,12 +190,7 @@ impl<T: UserEvent> WebviewDispatch<T> for ElectronWebviewDispatcher {
     script: S,
     callback: impl Fn(String) + Send + 'static,
   ) -> Result<()> {
-    let script = script.into();
-    self
-      .last_evaluated_script
-      .lock()
-      .unwrap()
-      .replace(script.clone());
+    let script = self.remember_script(script);
     self.context.window_for_webview(self.id)?;
     let run_tx = self.context.run_tx.clone();
     self
@@ -236,80 +230,48 @@ impl<T: UserEvent> WebviewDispatch<T> for ElectronWebviewDispatcher {
   }
 
   fn navigate(&self, url: Url) -> Result<()> {
-    self
-      .webview_call(rpc::WebviewNavigate {
-        webview_id: self.id,
-        url: url.to_string(),
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewNavigate {
+      webview_id: self.id,
+      url: url.to_string(),
+    })
   }
 
   fn reload(&self) -> Result<()> {
-    self
-      .webview_call(rpc::WebviewReload {
-        webview_id: self.id,
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewReload { webview_id: self.id })
   }
 
   fn print(&self) -> Result<()> {
-    self
-      .webview_call(rpc::WebviewPrint {
-        webview_id: self.id,
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewPrint { webview_id: self.id })
   }
 
   fn close(&self) -> Result<()> {
     // Native views are owned independently; closing a page leaves its window alive.
-    self
-      .webview_call(rpc::WebviewClose {
-        webview_id: self.id,
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewClose { webview_id: self.id })
   }
 
   fn set_bounds(&self, bounds: tauri_runtime::dpi::Rect) -> Result<()> {
-    self
-      .webview_call(rpc::WebviewSetBounds {
-        webview_id: self.id,
-        bounds: rpc::webview::BoundsInput {
-          position: Some(position_payload(bounds.position)),
-          size: Some(size_payload(bounds.size)),
-          physical: None,
-        },
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewSetBounds {
+      webview_id: self.id,
+      bounds: bounds_input(Some(bounds.position), Some(bounds.size)),
+    })
   }
 
   fn set_size(&self, size: Size) -> Result<()> {
-    self
-      .webview_call(rpc::WebviewSetBounds {
-        webview_id: self.id,
-        bounds: rpc::webview::BoundsInput {
-          position: None, size: Some(size_payload(size)), physical: None,
-        },
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewSetBounds {
+      webview_id: self.id,
+      bounds: bounds_input(None, Some(size)),
+    })
   }
 
   fn set_position(&self, position: Position) -> Result<()> {
-    self
-      .webview_call(rpc::WebviewSetBounds {
-        webview_id: self.id,
-        bounds: rpc::webview::BoundsInput {
-          position: Some(position_payload(position)), size: None, physical: None,
-        },
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewSetBounds {
+      webview_id: self.id,
+      bounds: bounds_input(Some(position), None),
+    })
   }
 
   fn set_focus(&self) -> Result<()> {
-    self
-      .webview_call(rpc::WebviewFocus {
-        webview_id: self.id,
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewFocus { webview_id: self.id })
   }
 
   fn reparent(&self, window_id: WindowId) -> Result<()> {
@@ -334,79 +296,65 @@ impl<T: UserEvent> WebviewDispatch<T> for ElectronWebviewDispatcher {
 
   fn set_cookie(&self, cookie: tauri_runtime::Cookie<'_>) -> Result<()> {
     let url = self.cookie_url(&cookie)?;
-    self
-      .webview_call(rpc::WebviewSetCookie {
-        webview_id: self.id,
-        cookie: rpc::webview::CookieInit {
-          url,
-          name: cookie.name().to_owned(),
-          value: cookie.value().to_owned(),
-          domain: cookie.domain().map(str::to_owned),
-          path: cookie.path().map(str::to_owned),
-          secure: Some(cookie.secure().unwrap_or(false)),
-          http_only: cookie.http_only(),
-          same_site: same_site(cookie.same_site()),
-          expiration_date: cookie.expires_datetime().map(|date| date.unix_timestamp_nanos() as f64 / 1_000_000_000.0),
-        },
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewSetCookie {
+      webview_id: self.id,
+      cookie: rpc::webview::CookieInit {
+        url,
+        name: cookie.name().to_owned(),
+        value: cookie.value().to_owned(),
+        domain: cookie.domain().map(str::to_owned),
+        path: cookie.path().map(str::to_owned),
+        secure: Some(cookie.secure().unwrap_or(false)),
+        http_only: cookie.http_only(),
+        same_site: same_site(cookie.same_site()),
+        expiration_date: cookie.expires_datetime().map(|date| date.unix_timestamp_nanos() as f64 / 1_000_000_000.0),
+      },
+    })
   }
 
   fn delete_cookie(&self, cookie: tauri_runtime::Cookie<'_>) -> Result<()> {
     let url = self.cookie_url(&cookie)?;
-    self
-      .webview_call(rpc::WebviewDeleteCookie {
-        webview_id: self.id,
-        url,
-        name: cookie.name().to_owned(),
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewDeleteCookie {
+      webview_id: self.id,
+      url,
+      name: cookie.name().to_owned(),
+    })
   }
 
   /// Guests follow their CSS box; Electron's own auto-resize is forwarded for
   /// hosts that want the contents to track the window instead.
   fn set_auto_resize(&self, auto_resize: bool) -> Result<()> {
-    self
-      .webview_call(rpc::WebviewSetAutoResize {
-        webview_id: self.id,
-        auto_resize,
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewSetAutoResize {
+      webview_id: self.id,
+      auto_resize,
+    })
   }
 
   fn clear_all_browsing_data(&self) -> Result<()> {
-    self
-      .webview_call(rpc::WebviewClearBrowsingData {
-        webview_id: self.id,
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewClearBrowsingData {
+      webview_id: self.id,
+    })
   }
 
   fn hide(&self) -> Result<()> {
-    self
-      .webview_call(rpc::WebviewVisibility {
-        webview_id: self.id,
-        visible: false,
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewVisibility {
+      webview_id: self.id,
+      visible: false,
+    })
   }
 
   fn show(&self) -> Result<()> {
-    self
-      .webview_call(rpc::WebviewVisibility {
-        webview_id: self.id,
-        visible: true,
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewVisibility {
+      webview_id: self.id,
+      visible: true,
+    })
   }
 
   fn set_background_color(&self, color: Option<tauri_utils::config::Color>) -> Result<()> {
-    self
-      .webview_call(rpc::WebviewBackgroundColor {
-        webview_id: self.id,
-        color: color.map(css_color),
-      })
-      .map(|_| ())
+    self.unit(rpc::WebviewBackgroundColor {
+      webview_id: self.id,
+      color: color.map(css_color),
+    })
   }
 }
 
@@ -446,6 +394,15 @@ impl ElectronWebviewDispatcher {
       .ipc
       .call(request)
       .map_err(|error| tauri_runtime::Error::CreateWebview(Box::new(error)))
+  }
+}
+
+/// A bounds update that changes only the axes the caller named.
+fn bounds_input(position: Option<Position>, size: Option<Size>) -> rpc::webview::BoundsInput {
+  rpc::webview::BoundsInput {
+    position: position.map(position_payload),
+    size: size.map(size_payload),
+    physical: None,
   }
 }
 

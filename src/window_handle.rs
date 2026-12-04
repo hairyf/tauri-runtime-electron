@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
-use crate::platform::monitor_from_display;
 use crate::rpc;
 use crate::runtime::{
-  create_webview_impl, create_window_impl, ElectronRuntime, EventProxy, Message, RuntimeContext,
+  create_webview_impl, create_window_err, create_window_impl, ElectronRuntime, EventProxy, Message,
+  RuntimeContext, unsupported,
 };
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use crate::runtime::create_webview_err;
+use electron_rs::RpcRequest;
 use tauri_runtime::{
   dpi::PhysicalPosition,
   monitor::Monitor,
@@ -19,6 +22,17 @@ use tauri_utils::Theme;
 #[derive(Debug, Clone)]
 pub struct ElectronRuntimeHandle {
   pub(crate) context: RuntimeContext,
+}
+
+impl ElectronRuntimeHandle {
+  /// Forwards one application-level Electron request.
+  fn rpc<R: RpcRequest>(&self, request: R) -> Result<R::Response> {
+    self
+      .context
+      .ipc
+      .call(request)
+      .map_err(|error| create_window_err(error.to_string()))
+  }
 }
 
 impl<T: UserEvent> RuntimeHandle<T> for ElectronRuntimeHandle {
@@ -42,23 +56,13 @@ impl<T: UserEvent> RuntimeHandle<T> for ElectronRuntimeHandle {
       tauri_runtime::ActivationPolicy::Prohibited => rpc::app::ActivationPolicy::Prohibited,
       _ => rpc::app::ActivationPolicy::Regular,
     };
-    self
-      .context
-      .ipc
-      .call(rpc::AppActivationPolicy { policy })
-      .map_err(|error| crate::runtime::create_window_err(error.to_string()))?;
-    Ok(())
+    self.rpc(rpc::AppActivationPolicy { policy }).map(|_| ())
   }
 
   #[cfg(target_os = "macos")]
   #[cfg_attr(docsrs, doc(cfg(target_os = "macos")))]
   fn set_dock_visibility(&self, visible: bool) -> Result<()> {
-    self
-      .context
-      .ipc
-      .call(rpc::AppDockVisibility { visible })
-      .map_err(|error| crate::runtime::create_window_err(error.to_string()))?;
-    Ok(())
+    self.rpc(rpc::AppDockVisibility { visible }).map(|_| ())
   }
 
   fn request_exit(&self, code: i32) -> Result<()> {
@@ -118,75 +122,39 @@ impl<T: UserEvent> RuntimeHandle<T> for ElectronRuntimeHandle {
   }
 
   fn primary_monitor(&self) -> Result<Option<Monitor>> {
-    let displays = self
-      .context
-      .ipc
-      .call(rpc::Displays {})
-      .map_err(|error| crate::runtime::create_window_err(error.to_string()))?;
-    Ok(Some(monitor_from_display(&displays.primary)))
+    crate::window::primary_monitor_of(&self.context)
   }
 
   fn monitor_from_point(&self, x: f64, y: f64) -> Result<Option<Monitor>> {
-    let display = self
-      .context
-      .ipc
-      .call(rpc::DisplayForPoint { x, y })
-      .map_err(|error| crate::runtime::create_window_err(error.to_string()))?;
-    Ok(display.as_ref().map(monitor_from_display))
+    crate::window::monitor_from_point_of(&self.context, x, y)
   }
 
   fn available_monitors(&self) -> Result<Vec<Monitor>> {
-    let displays = self
-      .context
-      .ipc
-      .call(rpc::Displays {})
-      .map_err(|error| crate::runtime::create_window_err(error.to_string()))?;
-    Ok(
-      displays
-        .displays
-        .iter()
-        .map(monitor_from_display)
-        .collect(),
-    )
+    crate::window::available_monitors_of(&self.context)
   }
 
   fn set_theme(&self, theme: Option<Theme>) {
-    let theme = match theme {
-      Some(Theme::Dark) => electron_rs::Theme::Dark,
-      Some(_) => electron_rs::Theme::Light,
-      None => electron_rs::Theme::System,
-    };
-    if let Err(error) = self.context.ipc.call(rpc::AppTheme { theme }) {
+    if let Err(error) = self.rpc(rpc::AppTheme {
+      theme: crate::window::theme_of(theme),
+    }) {
       eprintln!("[electron] set theme failed: {error}");
     }
   }
 
   /// Shows the application, but does not automatically focus it.
   #[cfg(target_os = "macos")]
-  /// Shows the application (macOS `app.show()`; a no-op elsewhere).
   fn show(&self) -> Result<()> {
-    self
-      .context
-      .ipc
-      .call(rpc::AppShow {})
-      .map_err(|error| crate::runtime::create_window_err(error.to_string()))?;
-    Ok(())
+    self.rpc(rpc::AppShow {}).map(|_| ())
   }
 
   /// Hides the application.
   #[cfg(target_os = "macos")]
-  /// Hides the application (macOS `app.hide()`; a no-op elsewhere).
   fn hide(&self) -> Result<()> {
-    self
-      .context
-      .ipc
-      .call(rpc::AppHide {})
-      .map_err(|error| crate::runtime::create_window_err(error.to_string()))?;
-    Ok(())
+    self.rpc(rpc::AppHide {}).map(|_| ())
   }
 
   fn set_device_event_filter(&self, _: DeviceEventFilter) {
-    crate::runtime::unsupported(
+    unsupported(
       "RuntimeHandle::set_device_event_filter",
       "Electron reports no raw device events",
     );
@@ -217,7 +185,7 @@ impl<T: UserEvent> RuntimeHandle<T> for ElectronRuntimeHandle {
     &self,
     _cb: F,
   ) -> Result<()> {
-    Err(crate::runtime::create_webview_err(
+    Err(create_webview_err(
       "Electron sessions have no WKWebView data store to enumerate".into(),
     ))
   }
@@ -228,17 +196,13 @@ impl<T: UserEvent> RuntimeHandle<T> for ElectronRuntimeHandle {
     _uuid: [u8; 16],
     _cb: F,
   ) -> Result<()> {
-    Err(crate::runtime::create_webview_err(
+    Err(create_webview_err(
       "Electron sessions have no WKWebView data store to remove".into(),
     ))
   }
 
   fn cursor_position(&self) -> Result<PhysicalPosition<f64>> {
-    let point = self
-      .context
-      .ipc
-      .call(rpc::CursorPosition {})
-      .map_err(|error| crate::runtime::create_window_err(error.to_string()))?;
+    let point = self.rpc(rpc::CursorPosition {})?;
     Ok(PhysicalPosition::new(f64::from(point.x), f64::from(point.y)))
   }
 }

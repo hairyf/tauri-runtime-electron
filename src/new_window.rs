@@ -4,8 +4,6 @@
 //! callback build the destination with [`with_opener`], then return its dispatcher.
 //! Chromium supplies the actual guest: no replacement page or emulated WindowProxy.
 
-#[cfg(feature = "tauri")]
-use crate::runtime::{create_webview_err, IPC_TIMEOUT};
 use crate::{ElectronWebviewDispatcher, ElectronWindowDispatcher};
 use std::{cell::RefCell, rc::Rc, sync::Weak};
 use tauri_runtime::Result;
@@ -115,34 +113,18 @@ pub fn on_new_window<F>(
 where
   F: Fn(Url, NewWindowFeatures) -> NewWindowResponse + Send + 'static,
 {
-  let (tx, rx) = std::sync::mpsc::sync_channel(1);
-  webview.run_on_main_thread(move || {
-    let result = WEBVIEW
-      .with(|slot| slot.borrow().clone())
-      .ok_or_else(|| create_webview_err("Electron webview route is unavailable".into()))
-      .and_then(|webview| webview.on_new_window(handler));
-    let _ = tx.send(result);
-  })?;
-  rx.recv_timeout(IPC_TIMEOUT)
-    .map_err(|error| std::io::Error::other(error.to_string()))?
-    .map_err(Into::into)
+  crate::browser::route(webview, move |view| view.on_new_window(handler))
 }
 
 #[cfg(feature = "tauri")]
 impl NewWindowResponse {
   /// Select the Tauri window built with this request's opener.
   pub fn create(window: &tauri::WebviewWindow<crate::ElectronRuntime>) -> tauri::Result<Self> {
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    window.run_on_main_thread(move || {
-      let result = WEBVIEW
-        .with(|slot| slot.borrow().clone())
-        .ok_or_else(|| create_webview_err("Electron webview route is unavailable".into()))
-        .and_then(|webview| webview.context.window_for_webview(webview.id))
-        .map(|window| Self::Create { window: Box::new(window) });
-      let _ = tx.send(result);
-    })?;
-    rx.recv_timeout(IPC_TIMEOUT)
-      .map_err(|error| std::io::Error::other(error.to_string()))?
-      .map_err(Into::into)
+    crate::browser::route(window.as_ref(), |view| {
+      view
+        .context
+        .window_for_webview(view.id)
+        .map(|window| Self::Create { window: Box::new(window) })
+    })
   }
 }
