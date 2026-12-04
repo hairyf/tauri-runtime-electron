@@ -11,7 +11,7 @@ pub(crate) use app::{
   OpenExternal as AppOpenExternal, OpenPath as AppOpenPath, SetBadgeLabel as AppBadgeLabel,
   SetTheme as AppTheme,
 };
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) use window::Ready as WindowReady;
 #[cfg(windows)]
 pub(crate) use window::SetMenu as WindowSetMenu;
