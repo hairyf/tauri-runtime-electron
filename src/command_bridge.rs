@@ -7,8 +7,14 @@
 pub type ElectronClient = std::sync::Arc<electron_rs::Electron>;
 
 #[cfg(feature = "tauri")]
-type ReadyClients =
-  std::collections::HashMap<usize, (std::sync::Weak<electron_rs::Electron>, std::collections::HashSet<u32>)>;
+type ReadyClients = std::collections::HashMap<usize, ReadyClient>;
+
+/// Per-client webviews whose Tauri side is registered; keyed by client address.
+#[cfg(feature = "tauri")]
+struct ReadyClient {
+  client: std::sync::Weak<electron_rs::Electron>,
+  webviews: std::collections::HashSet<u32>,
+}
 
 #[cfg(feature = "tauri")]
 thread_local! {
@@ -29,31 +35,44 @@ pub(crate) fn with_client<R>(client: ElectronClient, task: impl FnOnce() -> R) -
 }
 
 #[cfg(feature = "tauri")]
-pub(crate) fn webview_ready(client: &ElectronClient, id: u32) -> bool {
+fn with_ready<R>(client: &ElectronClient, create: bool, task: impl FnOnce(Option<&mut ReadyClient>) -> R) -> R {
   READY.with(|ready| {
     let mut ready = ready.borrow_mut();
-    ready.retain(|_, (client, _)| client.strong_count() > 0);
-    ready.get(&(std::sync::Arc::as_ptr(client) as usize))
-      .filter(|(registered, _)| registered.ptr_eq(&std::sync::Arc::downgrade(client)))
-      .is_none_or(|(_, ids)| ids.contains(&id))
+    ready.retain(|_, entry| entry.client.strong_count() > 0);
+    let key = std::sync::Arc::as_ptr(client) as usize;
+    let entry = if create {
+      Some(ready.entry(key).or_insert_with(|| ReadyClient {
+        client: std::sync::Arc::downgrade(client),
+        webviews: Default::default(),
+      }))
+    } else {
+      ready.get_mut(&key)
+    };
+    task(entry)
+  })
+}
+
+#[cfg(feature = "tauri")]
+pub(crate) fn webview_ready(client: &ElectronClient, id: u32) -> bool {
+  let registered = std::sync::Arc::as_ptr(client);
+  with_ready(client, false, |entry| {
+    entry
+      // A reused allocation must not inherit the previous client's webviews.
+      .filter(|entry| std::ptr::eq(entry.client.as_ptr(), registered))
+      .is_none_or(|entry| entry.webviews.contains(&id))
   })
 }
 
 #[cfg(feature = "tauri")]
 pub(crate) fn track_client(client: &ElectronClient) {
-  READY.with(|ready| {
-    let mut ready = ready.borrow_mut();
-    ready.retain(|_, (client, _)| client.strong_count() > 0);
-    ready.entry(std::sync::Arc::as_ptr(client) as usize)
-      .or_insert_with(|| (std::sync::Arc::downgrade(client), Default::default()));
-  });
+  with_ready(client, true, |_| ());
 }
 
 #[cfg(feature = "tauri")]
 pub(crate) fn set_webview_ready(client: &ElectronClient, id: u32, value: bool) {
-  READY.with(|ready| {
-    if let Some((_, labels)) = ready.borrow_mut().get_mut(&(std::sync::Arc::as_ptr(client) as usize)) {
-      if value { labels.insert(id); } else { labels.remove(&id); }
+  with_ready(client, false, |entry| {
+    if let Some(entry) = entry {
+      if value { entry.webviews.insert(id); } else { entry.webviews.remove(&id); }
     }
   });
 }

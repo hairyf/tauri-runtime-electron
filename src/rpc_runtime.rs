@@ -7,7 +7,9 @@ use std::{
 };
 use tokio::runtime::Runtime;
 
-type Task = Box<dyn FnOnce(&Runtime) + Send>;
+/// One queued unit of adapter work; the adapter thread reserves writer order by
+/// polling it once before letting the next task in.
+type Task = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 
 // Scheduling belongs to the adapter; the built-in method and payload stay upstream-owned.
 #[derive(serde::Serialize)]
@@ -42,7 +44,10 @@ impl Ipc {
     std::thread::Builder::new()
       .name("electron-rpc-adapter".into())
       .spawn(move || {
+        // Tasks only park on channels, so two workers are enough: one runs, one is
+        // spare. The default would reserve one thread per core for every runtime.
         let runtime = match tokio::runtime::Builder::new_multi_thread()
+          .worker_threads(2)
           .enable_time()
           .build()
         {
@@ -56,9 +61,7 @@ impl Ipc {
         if ready_tx.send(electron).is_err() {
           return;
         }
-        while let Ok(task) = receiver.recv() {
-          task(&runtime);
-        }
+        pump(runtime, receiver);
       })?;
     let electron = ready_rx
       .recv()
@@ -109,22 +112,27 @@ impl Ipc {
     let electron = Arc::clone(&self.electron);
     self
       .tasks
-      .try_send(Box::new(move |runtime| {
-        let mut task = Box::pin(async move {
-          callback(electron.call(request).await);
-        });
-        // Reserve the client's writer order before accepting the next request.
-        let complete = runtime.block_on(std::future::poll_fn(|cx| {
-          std::task::Poll::Ready(task.as_mut().poll(cx).is_ready())
-        }));
-        if !complete {
-          runtime.spawn(task);
-        }
+      .try_send(Box::pin(async move {
+        callback(electron.call(request).await);
       }))
       .map_err(|error| match error {
         mpsc::TrySendError::Disconnected(_) => electron_rs::Error::ChannelDisconnected,
         mpsc::TrySendError::Full(_) => "Electron adapter task queue is full".into(),
       })
+  }
+}
+
+/// Poll each queued task far enough to reserve the client's writer order, then
+/// hand any task that is still waiting to the runtime so the queue keeps draining.
+fn pump(runtime: Runtime, receiver: mpsc::Receiver<Task>) {
+  while let Ok(mut task) = receiver.recv() {
+    // Reserve the client's writer order before accepting the next request.
+    let complete = runtime.block_on(std::future::poll_fn(|cx| {
+      std::task::Poll::Ready(task.as_mut().poll(cx).is_ready())
+    }));
+    if !complete {
+      runtime.spawn(task);
+    }
   }
 }
 
