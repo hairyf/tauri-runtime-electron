@@ -1,5 +1,5 @@
 use objc2::{rc::Retained, MainThreadMarker};
-use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem, NSEventModifierFlags};
 use serde_json::{json, Value};
 
 #[derive(Debug, Default)]
@@ -25,7 +25,7 @@ impl MenuMirror {
       let mut items = Vec::new();
       let value = app
         .mainMenu()
-        .map(|menu| snapshot(&menu, &mut items))
+        .map(|menu| snapshot(&menu, &mut items, &app))
         .unwrap_or(Value::Null);
       if value == self.snapshot && items == self.items {
         return Ok(());
@@ -92,7 +92,7 @@ fn role(action: &str) -> Option<&'static str> {
   })
 }
 
-fn accelerator(key: &str, flags: usize) -> Option<String> {
+fn accelerator(key: &str, flags: NSEventModifierFlags) -> Option<String> {
   let mut characters = key.chars();
   let code = characters.next()?;
   let single = characters.next().is_none();
@@ -122,12 +122,12 @@ fn accelerator(key: &str, flags: usize) -> Option<String> {
   };
   let mut parts = Vec::new();
   for (flag, name) in [
-    (1 << 20, "Super"),
-    (1 << 18, "Ctrl"),
-    (1 << 19, "Alt"),
-    (1 << 17, "Shift"),
+    (NSEventModifierFlags::Command, "Super"),
+    (NSEventModifierFlags::Control, "Ctrl"),
+    (NSEventModifierFlags::Option, "Alt"),
+    (NSEventModifierFlags::Shift, "Shift"),
   ] {
-    if flags & flag != 0 {
+    if flags.contains(flag) {
       parts.push(name);
     }
   }
@@ -135,7 +135,11 @@ fn accelerator(key: &str, flags: usize) -> Option<String> {
   Some(parts.join("+"))
 }
 
-pub(crate) fn snapshot(menu: &NSMenu, commands: &mut Vec<Retained<NSMenuItem>>) -> Value {
+pub(crate) fn snapshot(
+  menu: &NSMenu,
+  commands: &mut Vec<Retained<NSMenuItem>>,
+  app: &NSApplication,
+) -> Value {
   let mut result = Vec::new();
   for item in menu.itemArray() {
     if item.isHidden() {
@@ -148,21 +152,18 @@ pub(crate) fn snapshot(menu: &NSMenu, commands: &mut Vec<Retained<NSMenuItem>>) 
     let mut value = json!({"label": item.title().to_string(), "enabled": item.isEnabled()});
     if let Some(accelerator) = accelerator(
       &item.keyEquivalent().to_string(),
-      item.keyEquivalentModifierMask().bits(),
+      item.keyEquivalentModifierMask(),
     ) {
       value["accelerator"] = json!(accelerator);
     }
     if let Some(submenu) = item.submenu() {
-      value["submenu"] = snapshot(&submenu, commands);
-      if let Some(mtm) = MainThreadMarker::new() {
-        let app = NSApplication::sharedApplication(mtm);
-        if app.servicesMenu().as_deref() == Some(&*submenu) {
-          value["role"] = json!("services");
-        } else if app.windowsMenu().as_deref() == Some(&*submenu) {
-          value["role"] = json!("windowMenu");
-        } else if app.helpMenu().as_deref() == Some(&*submenu) {
-          value["role"] = json!("help");
-        }
+      value["submenu"] = snapshot(&submenu, commands, app);
+      if app.servicesMenu().as_deref() == Some(&*submenu) {
+        value["role"] = json!("services");
+      } else if app.windowsMenu().as_deref() == Some(&*submenu) {
+        value["role"] = json!("windowMenu");
+      } else if app.helpMenu().as_deref() == Some(&*submenu) {
+        value["role"] = json!("help");
       }
     } else if let Some(action) = item.action() {
       if let Some(role) = role(action.name().to_str().unwrap_or_default()) {
@@ -217,12 +218,15 @@ mod tests {
 
   #[test]
   fn native_shortcuts_and_actions_keep_electron_semantics() {
-    assert_eq!(accelerator(",", 1 << 20).as_deref(), Some("Super+,"));
     assert_eq!(
-      accelerator("n", (1 << 20) | (1 << 17)).as_deref(),
+      accelerator(",", NSEventModifierFlags::Command).as_deref(),
+      Some("Super+,")
+    );
+    assert_eq!(
+      accelerator("n", NSEventModifierFlags::Command | NSEventModifierFlags::Shift).as_deref(),
       Some("Super+Shift+n")
     );
-    assert_eq!(accelerator("", 0), None);
+    assert_eq!(accelerator("", NSEventModifierFlags::empty()), None);
     assert_eq!(role("terminate:"), Some("quit"));
     assert_eq!(role("customAction:"), None);
     let mut menu = json!([{"commandId": 0}, {"submenu": [{"commandId": 1}]}]);

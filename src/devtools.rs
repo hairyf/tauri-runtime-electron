@@ -20,19 +20,15 @@ use tauri_runtime::Result;
 use crate::webview::ElectronWebviewDispatcher;
 
 pub(crate) fn open(webview: &ElectronWebviewDispatcher) -> Result<()> {
-  webview
-    .webview_call(rpc::WebviewOpenDevtools {
-      webview_id: webview.id,
-    })
-    .map(|_| ())
+  webview.webview_call(rpc::WebviewOpenDevtools {
+    webview_id: webview.id,
+  })
 }
 
 pub(crate) fn close(webview: &ElectronWebviewDispatcher) -> Result<()> {
-  webview
-    .webview_call(rpc::WebviewCloseDevtools {
-      webview_id: webview.id,
-    })
-    .map(|_| ())
+  webview.webview_call(rpc::WebviewCloseDevtools {
+    webview_id: webview.id,
+  })
 }
 
 pub(crate) fn is_open(webview: &ElectronWebviewDispatcher) -> Result<bool> {

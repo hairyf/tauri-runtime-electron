@@ -114,7 +114,13 @@ mod imp {
 
   fn write_icon(bytes: Vec<u8>) -> Option<PathBuf> {
     let path = std::env::temp_dir().join("tauri-runtime-electron-app.ico");
-    std::fs::write(&path, bytes).ok()?;
+    if let Err(error) = std::fs::write(&path, bytes) {
+      eprintln!(
+        "[electron] could not write the extracted window icon to {}: {error}",
+        path.display()
+      );
+      return None;
+    }
     Some(path)
   }
 
