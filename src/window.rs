@@ -542,7 +542,16 @@ impl<T: UserEvent> WindowDispatch<T> for ElectronWindowDispatcher {
           window_id: 0,
           value: decorations,
         })
-        .map(|_| ())
+        .map(|_| ())?;
+      // The Windows 10 top border only exists while the native frame is off.
+      let geometry = self.geometry()?;
+      self.context.sync_windows_top_border(
+        self.id,
+        &geometry.content_bounds,
+        geometry.decorated,
+        geometry.maximized,
+        geometry.fullscreen,
+      )
     }
     #[cfg(target_os = "linux")]
     {

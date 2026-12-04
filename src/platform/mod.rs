@@ -15,6 +15,8 @@ pub(crate) mod integrity;
 pub(crate) mod linux_window;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_loop;
+#[cfg(windows)]
+pub(crate) mod windows_frame;
 
 pub(crate) fn monitor_from_display(display: &Display) -> Monitor {
   Monitor {
