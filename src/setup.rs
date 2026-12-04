@@ -59,38 +59,41 @@ impl WebviewSetup {
     Self { label, generation }
   }
 
-  /// Treat this webview as a trusted browser host rather than a normal page.
-  pub fn browser_host(self) -> Self {
+  /// Apply `change` to the registration this guard still owns.
+  ///
+  /// A guard whose label was re-registered by a newer setup owns nothing and
+  /// leaves the current options untouched.
+  fn update(self, change: impl FnOnce(&mut Options)) -> Self {
     let mut options = options().lock().unwrap();
-    if let Some(pending) = options.get_mut(&self.label).filter(|pending| pending.generation == self.generation) {
-      pending.browser_host = true;
+    if let Some(pending) = options
+      .get_mut(&self.label)
+      .filter(|pending| pending.generation == self.generation)
+    {
+      change(pending);
     }
     self
+  }
+
+  /// Treat this webview as a trusted browser host rather than a normal page.
+  pub fn browser_host(self) -> Self {
+    self.update(|pending| pending.browser_host = true)
   }
 
   pub fn authenticated_web_host(self, host: &crate::AuthenticatedWebHost) -> Self {
-    let mut options = options().lock().unwrap();
-    if let Some(pending) = options.get_mut(&self.label).filter(|pending| pending.generation == self.generation) {
+    self.update(|pending| {
       pending.authenticated_web_host_session = Some(AuthenticatedSession::Memory);
       pending.authenticated_web_host = Some(host.id().to_owned());
-    }
-    self
+    })
   }
 
   pub fn authenticated_web_host_session(self) -> Self {
-    let mut options = options().lock().unwrap();
-    if let Some(pending) = options.get_mut(&self.label).filter(|pending| pending.generation == self.generation) {
-      pending.authenticated_web_host_session = Some(AuthenticatedSession::Memory);
-    }
-    self
+    self.update(|pending| pending.authenticated_web_host_session = Some(AuthenticatedSession::Memory))
   }
 
   pub fn authenticated_web_host_session_key(self, key: impl Into<String>) -> Self {
-    let mut options = options().lock().unwrap();
-    if let Some(pending) = options.get_mut(&self.label).filter(|pending| pending.generation == self.generation) {
+    self.update(move |pending| {
       pending.authenticated_web_host_session = Some(AuthenticatedSession::Persistent(key.into()));
-    }
-    self
+    })
   }
 
   /// Append a source snippet to this webview's own preload.
@@ -98,11 +101,7 @@ impl WebviewSetup {
   /// The snippet runs in the isolated preload world, where `require('electron')`
   /// is available, and it applies to this webview only.
   pub fn preload_script(self, source: impl Into<String>) -> Self {
-    let mut options = options().lock().unwrap();
-    if let Some(pending) = options.get_mut(&self.label).filter(|pending| pending.generation == self.generation) {
-      pending.preload_scripts.push(source.into());
-    }
-    self
+    self.update(move |pending| pending.preload_scripts.push(source.into()))
   }
 }
 

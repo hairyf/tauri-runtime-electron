@@ -18,11 +18,12 @@ fn prepare() -> Result<(), String> {
   }
   let mut builder = electron_rs::ElectronBuilder::new(electron_rs::DEFAULT_VERSION);
   let directory = builder.directory().map_err(|error| error.to_string())?;
-  let target_root = directory.parent().and_then(|path| path.parent()).ok_or("Electron output has no Cargo target root")?;
   let output_root = directory.parent().ok_or("Electron output has no parent")?;
-  let _preparation = build_support::lock_preparation(output_root)?;
+  let target_root = output_root.parent().ok_or("Electron output has no Cargo target root")?;
   let triple = env::var("TARGET").map_err(|error| error.to_string())?;
   let target = Target::from_triple(&triple);
+  // Discovery only reads application configuration, so it stays outside the
+  // preparation lock, which serializes writers of the shared output directory.
   let app = build_support::discover(target_root, target)?;
   if let Some(app) = app {
     for input in &app.inputs {
@@ -42,6 +43,7 @@ fn prepare() -> Result<(), String> {
     }
   }
   let builder = builder.output(&directory);
+  let _preparation = build_support::lock_preparation(output_root)?;
   let prepared = builder.build().map_err(|error| error.to_string())?;
   if let Some(warning) = prepared.cleanup_warning {
     println!("cargo:warning={warning}");

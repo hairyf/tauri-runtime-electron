@@ -8,7 +8,6 @@ type ArchivedCell = { status: string; reason: string; evidence: { status: string
 const cells = evidence.cells as Map<string, Record<string, ArchivedCell>>
 const members = inventory.map(member => ({
   id: member.id,
-  scope: member.scope,
   purpose: 'purpose' in member ? member.purpose : description(...member.id.split('::')),
   na: member.na,
   archived: Object.fromEntries(Object.entries(cells.get(member.id)!).map(([platform, cell]) => [platform, {

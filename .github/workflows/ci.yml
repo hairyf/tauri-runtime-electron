@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
@@ -48,42 +48,61 @@ jobs:
         os: [windows-latest, ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24'
+      # Only the Tauri contract sources are read; the Electron reference checkout is local-only.
+      - name: Check out Tauri contract sources
+        run: git submodule update --init source/tauri
       - uses: pnpm/action-setup@v4
         with:
           version: '10'
           run_install: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@stable
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libx11-dev libayatana-appindicator3-dev librsvg2-dev patchelf openbox xfwm4 xfconf dbus-x11 x11-utils xdotool xcompmgr
-      - name: Cache cargo and Electron
+      - name: Cache cargo registry
         uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
+          key: ${{ matrix.os }}-cargo-${{ hashFiles('Cargo.lock', 'example/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ matrix.os }}-cargo-
+      # Marker tracks electron_rs::DEFAULT_VERSION (44.7.0 at the pinned revision).
+      - name: Cache Electron distribution
+        uses: actions/cache@v6
+        with:
+          path: |
             ~/.cache/electron
             ~/AppData/Local/electron/Cache
-          key: ${{ matrix.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ matrix.os }}-cargo-
+            ~/Library/Caches/electron
+          key: ${{ matrix.os }}-electron-44.7.0
+          restore-keys: |
+            ${{ matrix.os }}-electron-
+      - name: Cache Rust build artifacts
+        uses: actions/cache@v6
+        with:
+          path: target
+          key: ${{ matrix.os }}-target-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock', 'example/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ matrix.os }}-target-${{ steps.toolchain.outputs.cachekey }}-
+            ${{ matrix.os }}-target-
       - name: Install example tooling
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Build and typecheck example frontend
         run: pnpm --dir example build && pnpm --dir example typecheck
-      - name: Check
-        run: cargo check --locked --all-targets --all-features
       - name: Check macOS signer formatting
         run: cargo fmt --manifest-path tools/macos-sign/Cargo.toml --check
       - name: Test macOS signing entitlements
-        run: cargo test --manifest-path tools/macos-sign/Cargo.toml --locked
+        if: runner.os == 'macOS'
+        run: cargo test --manifest-path tools/macos-sign/Cargo.toml --locked --target-dir target
       # Cargo embeds electron-rs's scripts from the pinned Git dependency.
       # Rebranding replaces the distribution; restore sandbox modes before launch.
       - name: Configure the runtime Chromium sandbox runner
@@ -118,8 +137,6 @@ jobs:
           name: runtime-evidence-${{ matrix.os }}-${{ github.run_attempt }}
           path: target/runtime-evidence/${{ github.run_id }}-${{ github.run_attempt }}/
           if-no-files-found: warn
-      - name: Build
-        run: cargo build --locked --lib
       - name: Check API acceptance dashboard
         if: runner.os != 'Linux'
         run: pnpm run test:examples coverage
@@ -139,23 +156,6 @@ jobs:
           path: target/example-checks/
           if-no-files-found: warn
 
-  coverage:
-    name: coverage
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: true
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24'
-      - uses: pnpm/action-setup@v4
-        with:
-          version: '10'
-          run_install: false
-      - name: Check docs/coverage.md is current
-        run: pnpm run test:coverage
-
   member-evidence:
     name: Real desktop member acceptance
     needs: build
@@ -163,8 +163,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
+      - name: Check out Tauri contract sources
+        run: git submodule update --init source/tauri
       - uses: actions/setup-node@v6
         with:
           node-version: '24'

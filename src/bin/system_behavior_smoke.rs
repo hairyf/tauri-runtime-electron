@@ -9,11 +9,11 @@ use std::{
   time::{Duration, Instant},
 };
 use tauri_runtime::{
+  Runtime, RuntimeHandle, RuntimeInitArgs,
+  WebviewDispatch, WindowDispatch,
   dpi::{LogicalPosition, PhysicalPosition, Position},
   webview::{PendingWebview, WebviewAttributes},
   window::{PendingWindow, RawWindow, WindowBuilder},
-  ExitRequestedEventAction, RunEvent, Runtime, RuntimeHandle, RuntimeInitArgs,
-  WebviewDispatch, WindowDispatch,
 };
 use tauri_runtime_electron::{
   ElectronRuntime, ElectronRuntimeHandle, ElectronWebviewDispatcher as Webview,
@@ -25,6 +25,9 @@ const WAIT: Duration = Duration::from_secs(8);
 type Point = (f64, f64);
 type Page = (Window, Webview);
 
+#[path = "support/mod.rs"]
+mod support;
+
 // The worker observes pages while the owning thread calls the actual Runtime
 // methods. Callback evaluation needs a live UI pump, including before run_return.
 enum DirectRequest {
@@ -34,11 +37,7 @@ enum DirectRequest {
 }
 
 fn main() -> ExitCode {
-  thread::spawn(|| {
-    thread::sleep(Duration::from_secs(120));
-    eprintln!("system behavior smoke exceeded 120s");
-    std::process::abort();
-  });
+  support::watchdog(120, "system behavior smoke exceeded 120s", None);
   let mut runtime = <ElectronRuntime as Runtime<()>>::new(RuntimeInitArgs::default()).expect("start real Electron");
   let handle = <ElectronRuntime as Runtime<()>>::handle(&runtime);
   let first = create(&handle, "system-first", 60.0);
@@ -95,9 +94,7 @@ fn main() -> ExitCode {
   }
   continue_tx.send(()).expect("continue system checks");
   let code = <ElectronRuntime as Runtime<()>>::run_return(runtime, |event| {
-    if let RunEvent::ExitRequested { code: None, tx } = event {
-      let _ = tx.send(ExitRequestedEventAction::Prevent);
-    }
+    support::keep_running_after_last_window(&event);
   });
   if worker.join().expect("join system behavior worker").is_ok() && code == 0 {
     ExitCode::SUCCESS

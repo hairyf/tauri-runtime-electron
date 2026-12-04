@@ -151,6 +151,41 @@ fn selects_supported_background_material_or_rejects() {
     .contains("Unsupported window effect"));
 }
 
+/// Display queries shared by the window dispatcher and the runtime handle.
+/// Both reach the same Electron screen API, so one implementation keeps them equal.
+pub(crate) fn primary_monitor_of(context: &RuntimeContext) -> Result<Option<Monitor>> {
+  let displays = context
+    .ipc
+    .call(rpc::Displays {})
+    .map_err(|error| create_window_err(error.to_string()))?;
+  Ok(Some(monitor_from_display(&displays.primary)))
+}
+
+pub(crate) fn monitor_from_point_of(context: &RuntimeContext, x: f64, y: f64) -> Result<Option<Monitor>> {
+  let display = context
+    .ipc
+    .call(rpc::DisplayForPoint { x, y })
+    .map_err(|error| create_window_err(error.to_string()))?;
+  Ok(display.as_ref().map(monitor_from_display))
+}
+
+pub(crate) fn available_monitors_of(context: &RuntimeContext) -> Result<Vec<Monitor>> {
+  let displays = context
+    .ipc
+    .call(rpc::Displays {})
+    .map_err(|error| create_window_err(error.to_string()))?;
+  Ok(displays.displays.iter().map(monitor_from_display).collect())
+}
+
+/// Maps a requested theme to Electron's application-wide setting.
+pub(crate) fn theme_of(theme: Option<Theme>) -> electron_rs::Theme {
+  match theme {
+    Some(Theme::Dark) => electron_rs::Theme::Dark,
+    Some(_) => electron_rs::Theme::Light,
+    None => electron_rs::Theme::System,
+  }
+}
+
 #[derive(Debug, Clone)]
 pub struct ElectronWindowDispatcher {
   pub(crate) id: WindowId,
@@ -294,23 +329,15 @@ impl<T: UserEvent> WindowDispatch<T> for ElectronWindowDispatcher {
   }
 
   fn primary_monitor(&self) -> Result<Option<Monitor>> {
-    let displays = self.rpc_call(rpc::Displays {})?;
-    Ok(Some(monitor_from_display(&displays.primary)))
+    primary_monitor_of(&self.context)
   }
 
   fn monitor_from_point(&self, x: f64, y: f64) -> Result<Option<Monitor>> {
-    Ok(self.rpc_call(rpc::DisplayForPoint { x, y })?.as_ref().map(monitor_from_display))
+    monitor_from_point_of(&self.context, x, y)
   }
 
   fn available_monitors(&self) -> Result<Vec<Monitor>> {
-    let displays = self.rpc_call(rpc::Displays {})?;
-    Ok(
-      displays
-        .displays
-        .iter()
-        .map(monitor_from_display)
-        .collect(),
-    )
+    available_monitors_of(&self.context)
   }
 
   fn theme(&self) -> Result<Theme> {
@@ -841,14 +868,9 @@ impl<T: UserEvent> WindowDispatch<T> for ElectronWindowDispatcher {
   }
 
   fn set_theme(&self, theme: Option<Theme>) -> Result<()> {
-    let theme = match theme {
-      Some(Theme::Dark) => electron_rs::Theme::Dark,
-      Some(_) => electron_rs::Theme::Light,
-      None => electron_rs::Theme::System,
-    };
     self.window_call(rpc::WindowSetTheme {
       window_id: 0,
-      theme,
+      theme: theme_of(theme),
     })
   }
 

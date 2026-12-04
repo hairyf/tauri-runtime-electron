@@ -24,6 +24,9 @@ type Target = (ElectronWindowDispatcher, ElectronWebviewDispatcher);
 type Requests = Arc<Mutex<Vec<(String, String, HashMap<String, String>, Vec<u8>)>>>;
 const WAIT: Duration = Duration::from_secs(8);
 
+#[path = "support/mod.rs"]
+mod support;
+
 fn main() -> ExitCode {
   let inspector = TcpListener::bind(("127.0.0.1", 0)).expect("reserve native inspector port");
   let inspector_port = inspector.local_addr().unwrap().port();
@@ -32,11 +35,7 @@ fn main() -> ExitCode {
   std::env::set_var("TAURI_RUNTIME_ELECTRON_ARGS", format!("{inherited_args} --inspect=127.0.0.1:{inspector_port}"));
   let runtime = <ElectronRuntime as Runtime<()>>::new(RuntimeInitArgs::default()).expect("start Electron");
   let handle = <ElectronRuntime as Runtime<()>>::handle(&runtime);
-  thread::spawn(|| {
-    thread::sleep(Duration::from_secs(100));
-    eprintln!("native popup regression exceeded 100s");
-    std::process::abort();
-  });
+  support::watchdog(100, "native popup regression exceeded 100s", None);
   let worker = thread::spawn(move || {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| exercise(&handle, inspector_port)));
     // Closing the last native popup can finish run_return before this worker

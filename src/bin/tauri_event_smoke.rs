@@ -17,6 +17,9 @@ type Window = tauri::WebviewWindow<ElectronRuntime>;
 const WAIT: Duration = Duration::from_secs(8);
 const EVENT: &str = "callback-warning-probe";
 
+#[path = "support/mod.rs"]
+mod support;
+
 fn eval(window: &Window, script: &str) -> Value {
   let (tx, rx) = mpsc::channel();
   window
@@ -133,11 +136,7 @@ fn exercise(window: &Window) {
 }
 
 fn main() -> ExitCode {
-  thread::spawn(|| {
-    thread::sleep(Duration::from_secs(45));
-    eprintln!("event smoke timeout");
-    std::process::exit(1);
-  });
+  support::watchdog(45, "event smoke timeout", Some(1));
   let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
   let url = format!("http://{}", listener.local_addr().unwrap());
   thread::spawn(move || {

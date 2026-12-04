@@ -1,28 +1,23 @@
 use super::*;
-use std::{
-  process::Command,
-  sync::atomic::{AtomicUsize, Ordering},
-};
+use std::{path::Path, process::Command, sync::OnceLock};
 
-static NEXT_PEER: AtomicUsize = AtomicUsize::new(0);
+static PEER: OnceLock<PathBuf> = OnceLock::new();
+static PEER_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-struct Peer {
-  ipc: Arc<Ipc>,
-  directory: PathBuf,
-}
-
-impl Peer {
-  fn new(workers: usize) -> Self {
-    Self::with_fifo(workers, true)
+/// Compile the loopback peer once per test process; every peer shares the binary.
+fn peer_binary() -> &'static PathBuf {
+  if let Some(binary) = PEER.get() {
+    return binary;
   }
-
-  fn with_fifo(workers: usize, fifo: bool) -> Self {
-    let directory = std::env::temp_dir().join(format!(
-      "rpc-writer-{}-{}",
-      std::process::id(),
-      NEXT_PEER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir(&directory).unwrap();
+  let _build = PEER_BUILD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+  PEER.get_or_init(|| {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("target")
+      .join(format!("rpc-writer-peer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    if let Err(error) = std::fs::create_dir_all(&directory) {
+      panic!("create peer directory {}: {error}", directory.display());
+    }
     let binary = directory.join(if cfg!(windows) { "peer.exe" } else { "peer" });
     std::fs::write(directory.join("main.cjs"), "").unwrap();
     let source = directory.join("peer.rs");
@@ -53,9 +48,34 @@ fn main() {
       .arg(&source)
       .arg("-o")
       .arg(&binary)
+      // Keep the linker's scratch files beside the peer: this process may not own
+      // the platform temp directory, and link.exe would fail with LNK1104 there.
+      .env("TMP", &directory)
+      .env("TEMP", &directory)
       .status()
       .unwrap();
     assert!(status.success(), "compile native loopback peer");
+    binary
+  })
+}
+
+struct Peer {
+  ipc: Arc<Ipc>,
+}
+
+impl Peer {
+  fn new(workers: usize) -> Self {
+    Self::with_fifo(workers, true)
+  }
+
+  /// Connect through the production adapter path with an explicit handshake deadline.
+  fn connect(timeout: Duration) -> Self {
+    Self {
+      ipc: Ipc::connect(peer_binary().clone(), 0, Vec::new(), timeout).unwrap(),
+    }
+  }
+
+  fn with_fifo(workers: usize, fifo: bool) -> Self {
     let runtime = tokio::runtime::Builder::new_multi_thread()
       .worker_threads(workers)
       .max_blocking_threads(1)
@@ -69,21 +89,16 @@ fn main() {
     };
     let electron = runtime
       .block_on(Electron::with_args(
-        binary,
+        peer_binary().clone(),
         0,
         &args,
         Duration::from_secs(5),
       ))
       .unwrap();
     let (tasks, receiver) = mpsc::sync_channel::<Task>(1024);
-    std::thread::spawn(move || {
-      while let Ok(task) = receiver.recv() {
-        task(&runtime);
-      }
-    });
+    std::thread::spawn(move || pump(runtime, receiver));
     Self {
       ipc: Arc::new(Ipc { electron, tasks }),
-      directory,
     }
   }
 }
@@ -91,7 +106,6 @@ fn main() {
 impl Drop for Peer {
   fn drop(&mut self) {
     self.ipc.shutdown();
-    std::fs::remove_dir_all(&self.directory).unwrap();
   }
 }
 
@@ -151,8 +165,8 @@ fn external_runtime_workers_can_wait_for_adapter_calls(workers: usize) {
   peer
     .ipc
     .tasks
-    .send(Box::new(move |runtime| {
-      runtime.spawn_blocking(move || {
+    .send(Box::pin(async move {
+      tokio::task::spawn_blocking(move || {
         started.send(()).unwrap();
         blocked.recv().unwrap();
       });
@@ -170,7 +184,7 @@ fn external_runtime_workers_can_wait_for_adapter_calls(workers: usize) {
   peer
     .ipc
     .tasks
-    .send(Box::new(move |_| {
+    .send(Box::pin(async move {
       reserved.send(()).unwrap();
     }))
     .unwrap();
@@ -218,6 +232,16 @@ fn external_runtime_workers_can_wait_for_adapter_calls(workers: usize) {
     "adapter calls stalled behind external waiter: {results:?}"
   );
   assert_eq!(asynchronous.unwrap(), 1);
+}
+
+#[test]
+fn idle_connection_outlives_the_handshake_timeout() {
+  // The handshake deadline must be cleared on the accepted socket once the peer is
+  // authenticated; staying quieter than that deadline would otherwise close the
+  // reader and surface as ChannelDisconnected on the next ordinary call.
+  let peer = Peer::connect(Duration::from_secs(5));
+  std::thread::sleep(Duration::from_secs(6));
+  assert_eq!(peer.ipc.call(Request { sequence: 0 }).unwrap(), 0);
 }
 
 #[test]

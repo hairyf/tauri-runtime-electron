@@ -12,13 +12,12 @@ use tauri_runtime_electron::{
     navigate_webview_with_trusted_origin, set_webview_trusted_origin, ElectronRuntime,
 };
 
+#[path = "support/mod.rs"]
+mod support;
+
 fn main() -> ExitCode {
     tauri_runtime_electron::register_custom_protocol_scheme("handoff").unwrap();
-    thread::spawn(|| {
-        thread::sleep(Duration::from_secs(30));
-        eprintln!("trusted navigation smoke exceeded 30s");
-        std::process::exit(1);
-    });
+    support::watchdog(30, "trusted navigation smoke exceeded 30s", Some(1));
     let served = Arc::new(AtomicUsize::new(0));
     let requests = served.clone();
     let (sender, receiver) = mpsc::channel();

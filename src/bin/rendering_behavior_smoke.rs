@@ -1,9 +1,9 @@
 //! Native screen pixels, not DOM styles or background getters, certify these four APIs.
 use std::{process::ExitCode, sync::mpsc, thread, time::{Duration, Instant}};
 use tauri_runtime::{
-  webview::{PendingWebview, WebviewAttributes},
   window::{DetachedWindow, PendingWindow, RawWindow, WindowBuilder},
-  ExitRequestedEventAction, RunEvent, Runtime, RuntimeHandle, RuntimeInitArgs, WebviewDispatch, WindowDispatch,
+  Runtime, RuntimeHandle, RuntimeInitArgs, WebviewDispatch, WindowDispatch,
+  webview::{PendingWebview, WebviewAttributes},
 };
 use tauri_runtime_electron::{ElectronRuntime, ElectronRuntimeHandle, ElectronWindowBuilder, ElectronWebviewDispatcher as Webview};
 use tauri_utils::config::{Color, WebviewUrl};
@@ -17,12 +17,11 @@ type Target = DetachedWindow<(), ElectronRuntime>;
 enum Problem { Unknown(String), Fail(String) }
 type Check = Result<(), Problem>;
 
+#[path = "support/mod.rs"]
+mod support;
+
 fn main() -> ExitCode {
-  thread::spawn(|| {
-    thread::sleep(Duration::from_secs(90));
-    eprintln!("rendering pixel smoke exceeded 90s");
-    std::process::abort();
-  });
+  support::watchdog(90, "rendering pixel smoke exceeded 90s", None);
   let runtime = <ElectronRuntime as Runtime<()>>::new(RuntimeInitArgs::default()).expect("start Electron");
   let handle = <ElectronRuntime as Runtime<()>>::handle(&runtime);
   let bottom = create(&handle, "pixel-reference", builder().visible(true), false);
@@ -34,9 +33,7 @@ fn main() -> ExitCode {
     !failed
   });
   let status = <ElectronRuntime as Runtime<()>>::run_return(runtime, |event| {
-    if let RunEvent::ExitRequested { code: None, tx } = event {
-      let _ = tx.send(ExitRequestedEventAction::Prevent);
-    }
+    support::keep_running_after_last_window(&event);
   });
   if worker.join().expect("pixel worker") && status == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }

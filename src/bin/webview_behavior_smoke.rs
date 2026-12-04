@@ -12,11 +12,11 @@ use std::{
   time::{Duration, Instant},
 };
 use tauri_runtime::{
+  Cookie, Runtime, RuntimeHandle, RuntimeInitArgs,
+  WebviewDispatch, WindowDispatch,
   dpi::{LogicalPosition, LogicalSize, Rect},
   webview::{PendingWebview, WebviewAttributes},
   window::{DetachedWindow, PendingWindow, RawWindow, WindowBuilder, WindowEvent, WindowId},
-  Cookie, ExitRequestedEventAction, RunEvent, Runtime, RuntimeHandle, RuntimeInitArgs,
-  WebviewDispatch, WindowDispatch,
 };
 use tauri_runtime_electron::{
   ElectronRuntime, ElectronRuntimeHandle, ElectronWebviewDispatcher, ElectronWindowBuilder,
@@ -28,15 +28,14 @@ type Webview = ElectronWebviewDispatcher;
 type Window = DetachedWindow<(), ElectronRuntime>;
 const WAIT: Duration = Duration::from_secs(8);
 
+#[path = "support/mod.rs"]
+mod support;
+
 fn main() -> ExitCode {
   let runtime =
     <ElectronRuntime as Runtime<()>>::new(RuntimeInitArgs::default()).expect("start real Electron");
   let handle = <ElectronRuntime as Runtime<()>>::handle(&runtime);
-  thread::spawn(|| {
-    thread::sleep(Duration::from_secs(100));
-    eprintln!("child webview behavior regression exceeded 100s");
-    std::process::abort();
-  });
+  support::watchdog(100, "child webview behavior regression exceeded 100s", None);
   let worker = thread::spawn(move || {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| exercise(&handle)));
     let _ = <ElectronRuntimeHandle as RuntimeHandle<()>>::request_exit(
@@ -46,9 +45,7 @@ fn main() -> ExitCode {
     result
   });
   let status = <ElectronRuntime as Runtime<()>>::run_return(runtime, |event| {
-    if let RunEvent::ExitRequested { code: None, tx } = event {
-      let _ = tx.send(ExitRequestedEventAction::Prevent);
-    }
+    support::keep_running_after_last_window(&event);
   });
   if worker.join().expect("join webview behavior worker").is_ok() && status == 0 {
     ExitCode::SUCCESS

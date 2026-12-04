@@ -35,6 +35,8 @@ const members: Member[] = [
   { id: 'app::ipc', purpose: 'Tauri IPC 往返' },
   { id: 'app::event', purpose: 'Tauri 事件 payload 往返' },
 ]
+const naById = new Map(members.map(member => [member.id, member.na] as const))
+const memberIds = new Set(members.map(member => member.id))
 const initial: Coverage = { done: false, results: [], error: null, platform, archivedCommit: inventory.commit }
 window.__coverage = initial
 
@@ -83,7 +85,7 @@ function Dashboard() {
     publish()
     try {
       await runChecks(createChecks(tauri), result => {
-        const reason = members.find(member => member.id === result.id)?.na?.[platform]
+        const reason = naById.get(result.id)?.[platform]
         append(reason ? { ...result, status: 'na', detail: reason } : result)
       })
     } catch (error) {
@@ -105,7 +107,7 @@ function Dashboard() {
   useEffect(() => { void run() }, [])
 
   const results = new Map(state.results.map(result => [result.id, result]))
-  const extra = state.results.filter(result => !members.some(member => member.id === result.id))
+  const extra = state.results.filter(result => !memberIds.has(result.id))
   const rows: Member[] = [...members, ...extra.map(result => ({ id: result.id, purpose: '验收过程错误' }))]
   const visible = rows.filter(row => (!search || `${row.id} ${row.purpose}`.toLowerCase().includes(search.trim().toLowerCase()))
     && (!group || row.id.startsWith(`${group}::`)) && (!status || localResult(row).status === status))
@@ -114,10 +116,11 @@ function Dashboard() {
   const untouched = members.filter(member => !results.has(member.id)).length
 
   function localResult(row: Member): Result {
+    const reason = naById.get(row.id)?.[platform]
     return results.get(row.id) ?? {
       id: row.id,
-      status: row.na?.[platform] ? 'na' : 'unknown',
-      detail: row.na?.[platform] ?? '本次未执行；请运行对应 Rust suite 或专项人工验收',
+      status: reason ? 'na' : 'unknown',
+      detail: reason ?? '本次未执行；请运行对应 Rust suite 或专项人工验收',
     }
   }
 

@@ -1,5 +1,9 @@
 //! Finite Windows regressions against Electron's real HWND, never its Rust menu proxy.
 //! Run serially on an interactive Windows desktop. Unobserved effects are not passes.
+
+#[path = "support/mod.rs"]
+mod support;
+
 #[cfg(not(windows))]
 fn main() -> std::process::ExitCode {
   eprintln!("Windows behavior: not applicable; no member evidence emitted");
@@ -572,11 +576,7 @@ mod win {
   }
 
   pub fn run() -> Check {
-    thread::spawn(|| {
-      thread::sleep(Duration::from_secs(180));
-      eprintln!("Windows behavior: UNKNOWN (180s watchdog expired; unfinished assertions have no pass evidence)");
-      std::process::exit(124);
-    });
+    crate::support::watchdog(180, "Windows behavior: UNKNOWN (180s watchdog expired; unfinished assertions have no pass evidence)", Some(124));
     let prefix = format!("electron-win-native-{}-{}", std::process::id(),
       SystemTime::now().duration_since(UNIX_EPOCH).map_err(|error| error.to_string())?.as_nanos());
     // Runtime initialization stays on main; only handle operations run on the
