@@ -1,6 +1,6 @@
 # Handoff
 
-Electron preparation and process communication now live in the independent [electron-rs crate](../electron-rs/README.md). The Tauri adapter keeps its ordinary generic builder and application `tauri_build::build()` call. No Electron-specific setup environment variables are required or read.
+Electron preparation and process communication now live in the independent [electron-rs crate](https://github.com/hairyf/electron-rs). The Tauri adapter keeps its ordinary generic builder and application `tauri_build::build()` call. No Electron-specific setup environment variables are required.
 
 ## Build and runtime flow
 
@@ -8,7 +8,7 @@ Electron preparation and process communication now live in the independent [elec
 - [build.rs](../build.rs) uses the pinned Electron `DEFAULT_VERSION`, prepares a private copy under `target/electron/<platform>-<arch>`, and records validated identity for the adapter. Source/cache lookup and verified official-release downloads happen only during the build. Linux passes only app-name metadata to native branding; its identifier is forwarded internally to startup.
 - Keep the resource map `{"target/electron":"runtime"}` and package the complete distribution, including scripts and metadata. Changing the Cargo target directory changes the source root, not the `runtime` destination.
 - [runtime.rs](../src/runtime.rs) searches bundled adjacent paths and Linux product-name paths (`../lib/<productName>/runtime`, `$APPDIR/usr/lib/<productName>/runtime`, `/usr/lib/<productName>/runtime`). Only debug builds may use the recorded staging path. Missing binaries/scripts fail immediately; startup never downloads, extracts, brands or repairs Electron.
-- [ipc.rs](../electron-rs/src/ipc.rs) owns process lifetime, bounded startup/handshake, buffered initial events, timed RPC, subscriptions and shutdown. The builder embeds its own main/preload assets; callers supply no script path.
+- [ipc.rs](https://github.com/hairyf/electron-rs/blob/59c7a19191c4a177ec74fc2f4a7d0e5aa8993b66/src/ipc.rs) owns process lifetime, bounded startup/handshake, buffered initial events, timed RPC, subscriptions and shutdown. The builder embeds its own main/preload assets; callers supply no script path.
 
 ## Configuration discovery boundary
 
@@ -25,12 +25,12 @@ The [example package](../example/package.json) uses standard `vite`, `vite build
 Checked on Windows on 2026-10-26:
 
 - `cargo check --all-targets --all-features --offline` passed.
-- `cargo test --all-features --locked --offline --lib --test build_config --test acquisition` passed: 11 unit tests, one config-merge/identity regression and one mandatory staged-Electron launch check.
+- `cargo test --all-features --locked --offline --lib --test build_config --test acquisition` passed: the library unit tests, the config-merge/identity tests and the mandatory staged-Electron launch checks.
 - Strict Clippy passed for both the root crate and independent crate with `--locked --offline -- -D warnings`.
 - Earlier in this extraction, root full tests passed, including exit lifecycle and the 92-check real Electron window smoke. Those desktop checks preceded the final automatic-config changes and were not repeated.
 - Earlier Node protocol/layout/download/policy/window/evidence checks passed. Script syntax and generated coverage are checked again before committing.
 
-The independent crate's previous full unit run had seven passes, one failure before builder execution when Windows denied temporary fixture-directory creation, and one ignored native PE smoke. The added acquisition checksum regression passed separately. Temporary permission changes used during diagnosis were restored; the fixture failure is not a passing test and must be reproduced on an unrestricted development/CI machine. See the ignored smoke in [pe.rs](../electron-rs/src/pe.rs) for opt-in native executable branding verification. No macOS hardware execution or production signing/notarization was verified here.
+The independent crate's previous full unit run had seven passes, one failure before builder execution when Windows denied temporary fixture-directory creation, and one ignored native PE smoke. The added acquisition checksum regression passed separately. Temporary permission changes used during diagnosis were restored; the fixture failure is not a passing test and must be reproduced on an unrestricted development/CI machine. See the ignored smoke in [pe.rs](https://github.com/hairyf/electron-rs/blob/59c7a19191c4a177ec74fc2f4a7d0e5aa8993b66/src/pe.rs) for opt-in native executable branding verification. No macOS hardware execution or production signing/notarization was verified here.
 
 ## Follow-up
 
@@ -38,5 +38,3 @@ The independent crate's previous full unit run had seven passes, one failure bef
 2. Exercise a packaged release with configured product name and icon on each native platform, including Linux installed/AppImage resource paths. Cross-target compilation and pure path tests do not establish installed-package behavior.
 3. Check multi-app/shared-target discovery before extending supported layouts. Do not infer a product name from the application identifier or silently scan unrelated directories.
 4. Apply production executable signing and macOS notarization after branding. Development ad-hoc signing is not release signing.
-
-Original staged skill-management changes and untracked contents in the Tauri submodule are outside this implementation commit and remain in the working tree.

@@ -42,7 +42,7 @@ fn main() {
 }
 ```
 
-The build reads `productName`, `identifier`, and `bundle.icon` from the Tauri config, then prepares Electron `45.0.0` by default through [electron-rs](https://github.com/hairyf/electron-rs), from a local cache or the verified official download. Startup never downloads, extracts, brands, or repairs Electron.
+The build reads `productName`, `identifier`, and `bundle.icon` from the Tauri config, then prepares Electron `44.7.0` by default through [electron-rs](https://github.com/hairyf/electron-rs), from a local cache or the verified official download. Startup never downloads, extracts, brands, or repairs Electron.
 
 ## Bundle
 

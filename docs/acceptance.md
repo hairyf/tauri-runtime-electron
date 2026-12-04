@@ -25,7 +25,7 @@ node tests/checks/coverage.mjs --evidence <下载的证据目录> --commit 4fb04
 
 ## 历史案例记录
 
-以下保留旧轮次的案例和目视记录，不作为当前逐成员分数来源。
+以下保留旧轮次的 CI 案例记录，不作为当前逐成员分数来源。
 
 CI 验证提交：`26c17a9008edfcb83b0679cb50224b5eb5c7523b`。本报告记录已有证据和限制，不把 CI 绿灯解释为全部能力覆盖。
 
@@ -45,29 +45,9 @@ CI 验证提交：`26c17a9008edfcb83b0679cb50224b5eb5c7523b`。本报告记录�
 - [macOS 证据](https://github.com/hairyf/tauri-runtime-electron/actions/runs/39858533463/artifacts/12461550812)
 - [Linux 证据](https://github.com/hairyf/tauri-runtime-electron/actions/runs/39858533463/artifacts/12460214796)
 
-## 本地十三例结果
+## 历史本地案例记录
 
-下面“断言通过”只覆盖该次结果列明的操作；完整功能、原生外观、OS 安装集成和截图目视结论分别记录。原图保存在各例目录，视觉记录绑定当前结果和原图 SHA-256，旧轮次记录不复用。汇总校验见 [视觉审阅索引](visual-ledger.json)。
-
-本地结果来自各例记录的不同开发轮次，其中部分早于本次最终提交；当时没有记录源码提交哈希，不能补推它们都属于 `26c17a9`。该提交的三平台 CI 直接证明上面六例及 smoke 检查的结果，其余本地案例不冒充本次 CI 的测试范围。
-
-汇总索引校验通过：13 例、141 张原图均已逐张打开目视，结果及图片哈希全部匹配，没有沿用失效绑定或遗漏列出的图片。功能断言为 11 例通过、1 例失败、1 例阻塞。视觉 `partial` 保留具体证据不足或可见问题，不把正常视口裁切自动认定为运行时缺陷，也不把自动断言通过改写成全部功能已验收。
-
-| 案例 | 最新功能断言 | 目视结论（限已列原图） | 验证内容与明确限制 | 原图数量 |
-| --- | --- | --- | --- | ---: |
-| [helloworld](helloworld/result.json) | 通过 | [可见呈现通过](helloworld/visual-review.json) | 原表单提交 World，显示精确 Rust 问候结果 | 2 |
-| [state](state/result.json) | 通过 | [可见呈现通过](state/visual-review.json) | 加、减、重置，真正页面重载后 Rust 状态仍保留 | 4 |
-| [resources](resources/result.json) | 通过 | [可见呈现通过](resources/visual-review.json) | 解析资源路径，读取与源码逐字节相同的内容，重载后仍正常 | 2 |
-| [commands](commands/result.json) | 通过 | [部分：29 通过，1 裁切](commands/visual-review.json) | 原页面 29 个按钮、正常和错误返回、异步命令与原始字节补充断言；raw_request 帧底部控件不完整，响应文本完整可读 | 30 |
-| [isolation](isolation/result.json) | 通过 | [可见呈现通过](isolation/visual-review.json) | 保留原隔离 iframe/hook、安全配置，实际加密调用 ping 到 Rust 并返回；隐藏安全机制由功能断言验证 | 2 |
-| [streaming](streaming/result.json) | 通过 | [可见呈现通过](streaming/visual-review.json) | 真实 MP4 解码、播放时间推进、暂停与 seek；范围请求边界由独立协议回归验证，未放宽 CSP | 3 |
-| [multiwindow](multiwindow/result.json) | 通过 | [部分：3 通过，3 不完整](multiwindow/visual-review.json) | 三个原生窗口、目标消息及回复、原表单创建第四窗、正常关闭；部分收信区不在视口内，不能凭这些图片直接验收消息全文 | 6 |
-| [multiwebview](multiwebview/result.json) | 通过 | [布局通过，页面内容部分](multiwebview/visual-review.json) | 四个原生子视图、原远程页面、分区布局及缩小后布局可见；远程正文部分超视口，未认证站内交互和实时网络状态 | 6 |
-| [splashscreen](splashscreen/result.json) | 通过 | [可见呈现通过](splashscreen/visual-review.json) | 原两秒定时器关闭启动画面，显示原先隐藏的同一个主窗；生命周期由独立原生状态观察验证 | 2 |
-| [run-return](run-return/result.json) | 通过 | [退出前页面通过](run-return/visual-review.json) | 真正 WM_CLOSE，最后窗口正常退出，run_return 后标记恰好一次、进程返回 0；退出结果由进程和日志断言验证 | 1 |
-| [file-associations](file-associations/result.json) | 通过，范围有限 | [路径显示通过](file-associations/visual-review.json) | 中文/空格路径和 file URL 的参数传递、显示、重载；没有证明安装器注册和系统双击文件关联 | 2 |
-| [drag](drag/result.json) | 阻塞 | [部分，全部 48 帧已审](drag/visual-review.json) | 23 条真鼠标拖动/禁止拖动断言通过；跟随窗口裁图不单独证明桌面位移；真双击后最大化，后续截图被顶层窗口遮挡，恢复未验收 | 48 |
-| [api](api/result.json) | 失败，部分功能通过 | [部分：13 可见项通过，20 不完整](api/visual-review.json) | 21 条检查通过，原生菜单命令回调仍失败；Auto 主题像素/状态不一致；托盘 OS 操作未认证，缺少设备使 WebRTC 阻塞 | 33 |
+本地十三例的逐例结果（`result.json`）、目视记录（`visual-review.json`）、原图与 `visual-ledger.json` 都不在当前树中，因此不再链接，也不作为当前逐成员分数来源。下面的未完成事项沿用当时逐例验收的结论，作为未完成清单保留。
 
 ## 尚未通过的事项
 
@@ -95,8 +75,6 @@ pnpm test:examples transparent      # tests/assets/transparent 回归夹具
 pnpm test:runtime                   # Rust 逐成员运行时套件
 ```
 
-旧的脚本和十三例运行入口已移除，上述旧轮次数据仅保留为历史记录。当前 [example](../example/package.json) 是一个 pnpm workspace 包，参考 `source/tauri` 的标准布局，编译使用相同版本的发布 crate，不再复制整个源码树或重写官方回调。前端采用 React、Tailwind CSS 和严格 TypeScript，脚本直接使用 `vite`、`vite build` 和 `tauri`。Tauri CLI 通过 [配置](../example/src-tauri/tauri.conf.json) 启动 Vite / 构建静态资源；[Vite 配置](../example/vite.config.ts) 生成与逐成员表同源的完整 API 清单，不再使用自定义启动器。透明窗口迁到 [测试夹具](../tests/assets/transparent/tauri.conf.json)，其 checks 继续验证原生效果与拖动。
+旧的脚本和十三例运行入口已移除，本地十三例记录不在当前树中。当前 [example](../example/package.json) 是一个 pnpm workspace 包，参考 `source/tauri` 的标准布局，编译使用相同版本的发布 crate，不再复制整个源码树或重写官方回调。前端采用 React、Tailwind CSS 和严格 TypeScript，脚本直接使用 `vite`、`vite build` 和 `tauri`。Tauri CLI 通过 [配置](../example/src-tauri/tauri.conf.json) 启动 Vite / 构建静态资源；[Vite 配置](../example/vite.config.ts) 生成与逐成员表同源的完整 API 清单，不再使用自定义启动器。透明窗口迁到 [测试夹具](../tests/assets/transparent/tauri.conf.json)，其 checks 继续验证原生效果与拖动。
 
 面板将**本次实测**和**存档 CI**分列：独立测试窗口用于读取状态、修改后读回、事件和关闭断言；未执行的平台专有、原生互操作及生命周期项目保持未验证，不计通过。所有 API 都列出不等于本次已测全。页面支持按名称/分组/状态筛选、重新运行、导出本次 JSON。自动检查保存日志、截图和结果到 `target/example-checks/coverage/`；失败、启动错误或阻塞返回非零。导出的本地结果不作为 exact-commit CI 逐成员证据导入。桌面测试按顺序执行，截图仍需人工审阅。
-
-原功能结果文件中的 `visualReview: pending` 保持原样；实际逐张目视记录位于同目录的 `visual-review.json`，分片审阅也保留。最终 [视觉审阅索引](visual-ledger.json) 校验每例结果哈希、原图顺序/数量与全部原图 SHA-256；索引的完整性检查不代替视觉结论或功能断言。

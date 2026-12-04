@@ -15,6 +15,20 @@ follow [Semantic Versioning](https://semver.org/).
   request was clamped, so an application that offers a memory limit can offer one
   the runtime can honour.
 
+### Changed
+
+- Electron acquisition and launch now use the pinned electron-rs
+  `ElectronBuilder` and client instead of the removed in-repo bootstrap. The old
+  `TAURI_RUNTIME_ELECTRON_ELECTRON_DIR`, `ELECTRON_CACHE`, `ELECTRON_MIRROR` and
+  `SHASUMS256` knobs no longer exist; staging remains
+  `target/electron/<platform>-<arch>` per `build.rs`.
+- Electron main/preload assets are shipped by electron-rs, and the IPC transport
+  is owned by its client; this repository no longer contains
+  `electron/main.cjs`, `electron/preload.cjs` or `src/electron_impl/ipc.rs`.
+- Removed the unused Chromium switch-merging helpers from `src/switches.rs`. The
+  runtime does not rewrite application switches; it still warns about
+  documented-dangerous ones.
+
 ## \[0.1.0] - 2026-10-22
 
 ### Notes
@@ -39,8 +53,8 @@ follow [Semantic Versioning](https://semver.org/).
   (`electron/` or `resources/electron/`).
 - `tauri-runtime-electron`: a `tauri-runtime` implementation that spawns an
   Electron main process as a child of the Rust process and drives it over a
-  loopback JSON-RPC socket (`electron_impl/ipc.rs`), with
-  `Electron::default()` usable directly in `tauri::Builder::runtime`.
+  loopback JSON-RPC socket (`electron_impl/ipc.rs`). The runtime is selected with
+  `tauri::Builder::<ElectronRuntime>::new()`.
 - Windows and webviews are created through `window.create`/`webview.create`
   RPCs; the first webview of a window is its page, and every later one is
   attached as an Electron `<webview>` element, so it is an out-of-process iframe
@@ -65,9 +79,9 @@ follow [Semantic Versioning](https://semver.org/).
   handlers, including `render-process-gone` mapped to
   `WebContentProcessTermination`.
 - `DebugEnvironment` policy for Chromium diagnostic environment variables,
-  accept-language detection (`locale.rs`), Chromium switch merging plus the
-  dangerous-switch warning (`switches.rs`), and window-feature parsing for
-  `window.open` (`popup.rs`).
+  accept-language detection (`locale.rs`), a warning for documented-dangerous
+  Chromium switches (`switches.rs`), and `window.open` handled by native Chromium
+  popups.
 - Electron side (`electron/main.cjs`, `electron/preload.cjs`): F12 / Ctrl+Shift+I
   DevTools shortcut, native context menu, application menu removed, window icon
   from `bundle.icon`, and a `<webview>` element per guest webview.
@@ -81,11 +95,9 @@ follow [Semantic Versioning](https://semver.org/).
   to the run loop, and the answers arrive asynchronously. A requested download
   destination is honoured by moving the finished file, and a denied request
   cancels (`permission` falling back to Electron's own deny).
-
 - Packaged apps can ship the staged runtime with a single
   `"resources": { "target/electron": "runtime" }` entry in `tauri.conf.json`;
   the resolver picks up `runtime/<platform>-<arch>` beside the executable.
-
 - Window handling that needs a native handle now goes through the real one:
   `WindowDispatch::window_handle` asks Electron for its HWND/NSView/X11 id, so
   Tauri's own menus (`set_menu`), runtime `set_decorations`, `start_dragging`,
@@ -96,6 +108,7 @@ follow [Semantic Versioning](https://semver.org/).
   works without extra wiring once the app enables `protocol-asset`.
 
 ### Bug Fixes
+
 - Every window keeps its own webview serial, and secondary windows no longer
   inherit the first window's browser window or event handlers.
 - A page's new-window request is answered on the Rust side: `Create` navigates
