@@ -1,9 +1,7 @@
 {
-  "name": "tauri-runtime-electron-workspace",
+  "name": "workspace",
   "private": true,
   "scripts": {
-    "example": "node scripts/example.mjs",
-    "coverage": "node scripts/coverage.mjs",
-    "verify:examples": "node scripts/verify-examples.mjs"
+    "example:hello": "cargo run --manifest-path examples/hello/Cargo.toml"
   }
 }
