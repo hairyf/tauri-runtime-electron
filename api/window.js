@@ -16,7 +16,7 @@ export class Window extends tauriWindow.Window {
     return getCurrentWindow()
   }
 
-  static async getAll() {
+  static getAll() {
     return getAllWindows()
   }
 

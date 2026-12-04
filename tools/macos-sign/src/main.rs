@@ -4,6 +4,30 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Thin and fat Mach-O magic numbers as they appear big-endian on disk.
+const MACHO_THIN_64_LE: u32 = 0xcffaedfe;
+const MACHO_FAT_BE: u32 = 0xcafebabe;
+const MACHO_MAGICS: [u32; 8] = [
+    0xfeedface,
+    0xcefaedfe,
+    0xfeedfacf,
+    MACHO_THIN_64_LE,
+    MACHO_FAT_BE,
+    0xbebafeca,
+    0xcafebabf,
+    0xbfbafeca,
+];
+
+/// Files shorter than a magic number are data, not code; any other read error is fatal.
+fn starts_with_macho(path: &Path) -> io::Result<bool> {
+    let mut magic = [0; 4];
+    match fs::File::open(path)?.read_exact(&mut magic) {
+        Ok(()) => Ok(MACHO_MAGICS.contains(&u32::from_be_bytes(magic))),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 fn signing_plan(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut plan = Vec::new();
     let mut entries = fs::read_dir(root)?.collect::<io::Result<Vec<_>>>()?;
@@ -13,29 +37,8 @@ fn signing_plan(root: &Path) -> io::Result<Vec<PathBuf>> {
         let path = entry.path();
         if kind.is_dir() {
             plan.extend(signing_plan(&path)?);
-        } else if kind.is_file() {
-            let mut magic = [0; 4];
-            let header = fs::File::open(&path)?.read_exact(&mut magic);
-            if let Err(error) = &header {
-                if error.kind() != io::ErrorKind::UnexpectedEof {
-                    return Err(io::Error::new(error.kind(), error.to_string()));
-                }
-            }
-            if header.is_ok()
-                && matches!(
-                    u32::from_be_bytes(magic),
-                    0xfeedface
-                        | 0xcefaedfe
-                        | 0xfeedfacf
-                        | 0xcffaedfe
-                        | 0xcafebabe
-                        | 0xbebafeca
-                        | 0xcafebabf
-                        | 0xbfbafeca
-                )
-            {
-                plan.push(path);
-            }
+        } else if kind.is_file() && starts_with_macho(&path)? {
+            plan.push(path);
         }
     }
     if matches!(
@@ -66,6 +69,19 @@ fn entitlements(existing: Option<plist::Value>, electron: bool) -> io::Result<pl
         );
     }
     Ok(values)
+}
+
+/// Electron's own executables and helper apps take the JIT / library-validation
+/// entitlements; native addons elsewhere keep only the entitlements they ship.
+fn is_electron_code(path: &Path) -> bool {
+    path.components()
+        .any(|part| part.as_os_str().to_string_lossy().ends_with(".app"))
+        && (path
+            .extension()
+            .is_some_and(|value| value == "app" || value == "xpc")
+            || path
+                .parent()
+                .is_some_and(|parent| parent.ends_with("Contents/MacOS")))
 }
 
 #[cfg(target_os = "macos")]
@@ -130,16 +146,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 Some(plist::Value::from_reader_xml(output.stdout.as_slice())?)
             };
-            let electron = path
-                .components()
-                .any(|part| part.as_os_str().to_string_lossy().ends_with(".app"))
-                && (path
-                    .extension()
-                    .is_some_and(|value| value == "app" || value == "xpc")
-                    || path
-                        .parent()
-                        .is_some_and(|parent| parent.ends_with("Contents/MacOS")));
-            let values = entitlements(existing, electron)?;
+            let values = entitlements(existing, is_electron_code(&path))?;
             let entitlement_path = temp.path().join("entitlements.plist");
             plist::Value::Dictionary(values.clone()).to_file_xml(&entitlement_path)?;
             keychain.sign(
@@ -193,9 +200,9 @@ mod tests {
             fs::write(
                 path,
                 if index == 1 {
-                    &[0xca, 0xfe, 0xba, 0xbf][..]
+                    MACHO_FAT_BE.to_be_bytes()
                 } else {
-                    &[0xcf, 0xfa, 0xed, 0xfe][..]
+                    MACHO_THIN_64_LE.to_be_bytes()
                 },
             )
             .unwrap();
@@ -261,14 +268,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn electron_jit_entitlements_cover_bundles_and_helper_executables_only() {
+        for path in [
+            "runtime/darwin-arm64/DeepSeek Harness.app",
+            "runtime/darwin-arm64/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness",
+            "runtime/darwin-arm64/DeepSeek Harness.app/Contents/Frameworks/DeepSeek Harness Helper (Renderer).app/Contents/MacOS/DeepSeek Harness Helper (Renderer)",
+            "runtime/darwin-arm64/DeepSeek Harness.app/Contents/Frameworks/Chrome Helper.xpc",
+            "runtime/darwin-arm64/DeepSeek Harness.app/Contents/Frameworks/Chrome Helper.xpc/Contents/MacOS/Chrome Helper",
+        ] {
+            assert!(is_electron_code(Path::new(path)), "{path}");
+        }
+        for path in [
+            "runtime/darwin-arm64",
+            "runtime/darwin-arm64/DeepSeek Harness.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
+            "runtime/darwin-arm64/DeepSeek Harness.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler",
+            "runtime/darwin-arm64/runtime/appkit.node",
+            "resources/node_modules/@tailwindcss/oxide-darwin-arm64/tailwindcss-oxide.darwin-arm64.node",
+        ] {
+            assert!(!is_electron_code(Path::new(path)), "{path}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn framework_aliases_and_external_symlinks_are_not_followed() {
         use std::os::unix::fs::symlink;
         let root = tempfile::tempdir().unwrap();
         let external = tempfile::tempdir().unwrap();
-        fs::write(external.path().join("external"), [0xcf, 0xfa, 0xed, 0xfe]).unwrap();
-        fs::write(root.path().join("native"), [0xcf, 0xfa, 0xed, 0xfe]).unwrap();
+        fs::write(
+            external.path().join("external"),
+            MACHO_THIN_64_LE.to_be_bytes(),
+        )
+        .unwrap();
+        fs::write(root.path().join("native"), MACHO_THIN_64_LE.to_be_bytes()).unwrap();
         symlink(root.path().join("native"), root.path().join("alias")).unwrap();
         symlink(external.path(), root.path().join("external")).unwrap();
         assert_eq!(
