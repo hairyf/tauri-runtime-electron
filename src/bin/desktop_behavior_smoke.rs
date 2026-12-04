@@ -9,7 +9,7 @@ use std::{
   time::{Duration, Instant},
 };
 use tauri_runtime::{
-  EventLoopProxy, Icon, RunEvent, Runtime, RuntimeHandle, RuntimeInitArgs,
+  ExitRequestedEventAction, EventLoopProxy, Icon, RunEvent, Runtime, RuntimeHandle, RuntimeInitArgs,
   WebviewDispatch, WindowDispatch,
   dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, PixelUnit, Position, Size},
   monitor::Monitor,
@@ -25,12 +25,11 @@ type Webview = ElectronWebviewDispatcher;
 type Detached = DetachedWindow<u32, ElectronRuntime>;
 static SERIAL: AtomicUsize = AtomicUsize::new(0);
 
+#[path = "support/mod.rs"]
+mod support;
+
 fn main() -> ExitCode {
-  thread::spawn(|| {
-    thread::sleep(Duration::from_secs(240));
-    eprintln!("desktop behavior smoke exceeded 240s");
-    std::process::abort();
-  });
+  support::watchdog(240, "desktop behavior smoke exceeded 240s", None);
   match std::env::args().nth(1).as_deref() {
     Some("--run-child") => return exit_child(),
     Some("--any-thread-child") => return any_thread_child(),
@@ -52,7 +51,7 @@ fn main() -> ExitCode {
     };
     assert_eq!(status.code(), Some(code), "{mode}");
     if mode == "--run-child" {
-      evidence(&["Runtime::run", "RuntimeHandle::request_exit"], "run exits its isolated process with requested code 29 after Ready/ExitRequested/Exit", "pass");
+      evidence(&["Runtime::run", "RuntimeHandle::request_exit"], "run exits its isolated process with requested code 29 after Ready/ExitRequested(17)/veto/ExitRequested(29)/Exit", "pass");
     } else {
       evidence(&["Runtime::new_any_thread"], "a non-main thread initializes real Electron, receives its user event and returns the requested exit code", "pass");
     }
@@ -130,12 +129,25 @@ fn main() -> ExitCode {
 fn exit_child() -> ExitCode {
   let runtime = <ElectronRuntime as Runtime<u32>>::new(RuntimeInitArgs::default()).unwrap();
   let handle = <ElectronRuntime as Runtime<u32>>::handle(&runtime);
-  <ElectronRuntimeHandle as RuntimeHandle<u32>>::request_exit(&handle, 29).unwrap();
+  // A setup-time request must queue; the first ExitRequested is vetoed and the
+  // second, explicit request is accepted with its own code.
+  <ElectronRuntimeHandle as RuntimeHandle<u32>>::request_exit(&handle, 17).unwrap();
   let mut order = Vec::new();
   <ElectronRuntime as Runtime<u32>>::run(runtime, move |event| match event {
     RunEvent::Ready => order.push("ready"),
-    RunEvent::ExitRequested { code, .. } => { assert_eq!(code, Some(29)); assert_eq!(order, ["ready"]); order.push("accepted"); }
-    RunEvent::Exit => assert_eq!(order, ["ready", "accepted"]),
+    RunEvent::ExitRequested { code, tx } => {
+      if code == Some(17) {
+        assert_eq!(order, ["ready"]);
+        order.push("veto");
+        tx.send(ExitRequestedEventAction::Prevent).unwrap();
+        <ElectronRuntimeHandle as RuntimeHandle<u32>>::request_exit(&handle, 29).unwrap();
+      } else {
+        assert_eq!(code, Some(29));
+        assert_eq!(order, ["ready", "veto"]);
+        order.push("accepted");
+      }
+    }
+    RunEvent::Exit => assert_eq!(order, ["ready", "veto", "accepted"]),
     _ => {}
   });
   panic!("Runtime::run returned instead of exiting");

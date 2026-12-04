@@ -8,7 +8,7 @@ use std::{
 #[cfg(target_os = "linux")]
 use std::sync::OnceLock;
 use tauri_runtime::{
-  ExitRequestedEventAction, RunEvent, Runtime, RuntimeHandle, RuntimeInitArgs,
+  Runtime, RuntimeHandle, RuntimeInitArgs,
   WebviewDispatch, WindowDispatch,
   dpi::{LogicalSize, Size},
   webview::{PendingWebview, WebviewAttributes},
@@ -23,17 +23,16 @@ use tauri_utils::config::{WebviewUrl, WindowConfig};
 const WAIT: Duration = Duration::from_secs(8);
 type Events = Arc<Mutex<Vec<(ThreadId, WindowEvent)>>>;
 
+#[path = "support/mod.rs"]
+mod support;
+
 fn main() -> ExitCode {
   let runtime = <ElectronRuntime as Runtime<()>>::new(RuntimeInitArgs::default()).expect("start Electron");
   let handle = <ElectronRuntime as Runtime<()>>::handle(&runtime);
   let ui_thread = thread::current().id();
   let first = create(&handle, "callback-first");
   let second = create(&handle, "callback-second");
-  thread::spawn(|| {
-    thread::sleep(Duration::from_secs(100));
-    eprintln!("window callback/native frame regression exceeded 100s");
-    std::process::abort();
-  });
+  support::watchdog(100, "window callback/native frame regression exceeded 100s", None);
   let worker = thread::spawn(move || {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
       exercise(&handle, &first, &second, ui_thread);
@@ -44,9 +43,7 @@ fn main() -> ExitCode {
     result
   });
   let status = <ElectronRuntime as Runtime<()>>::run_return(runtime, |event| {
-    if let RunEvent::ExitRequested { code: None, tx } = event {
-      let _ = tx.send(ExitRequestedEventAction::Prevent);
-    }
+    support::keep_running_after_last_window(&event);
   });
   if worker.join().expect("join window behavior worker").is_ok() && status == 0 {
     ExitCode::SUCCESS

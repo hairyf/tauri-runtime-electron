@@ -1,4 +1,8 @@
 //! Linux X11 behavior checks against independent EWMH properties.
+
+#[path = "support/mod.rs"]
+mod support;
+
 #[cfg(not(target_os = "linux"))]
 fn main() -> std::process::ExitCode {
     eprintln!("Linux behavior: not applicable; no member evidence emitted");
@@ -589,11 +593,7 @@ mod linux {
     }
 
     pub fn run() -> Result<bool, String> {
-        thread::spawn(|| {
-            thread::sleep(Duration::from_secs(90));
-            eprintln!("Linux behavior: UNKNOWN (90s watchdog expired; unfinished assertions have no pass evidence)");
-            std::process::exit(124);
-        });
+        crate::support::watchdog(90, "Linux behavior: UNKNOWN (90s watchdog expired; unfinished assertions have no pass evidence)", Some(124));
         let runtime = match <ElectronRuntime as Runtime<()>>::new(RuntimeInitArgs::default()) {
             Ok(runtime) => runtime,
             Err(error) => {

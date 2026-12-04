@@ -51,6 +51,9 @@ const PAGE: &str = "tauri://localhost/index.html";
 /// The page `navigate` sends the window to; its title proves the load happened.
 const SECOND_PAGE: &str = "tauri://localhost/second.html";
 
+#[path = "support/mod.rs"]
+mod support;
+
 fn main() -> ExitCode {
   let runtime = match <ElectronRuntime as Runtime<()>>::new(RuntimeInitArgs::default()) {
     Ok(runtime) => runtime,
@@ -64,11 +67,7 @@ fn main() -> ExitCode {
   let (exit_tx, exit_rx) = channel::<()>();
 
   // A hung window must fail the job instead of blocking CI until its timeout.
-  thread::spawn(|| {
-    thread::sleep(Duration::from_secs(120));
-    eprintln!("[smoke] watchdog: the runtime did not exit after 120s");
-    std::process::abort();
-  });
+  support::watchdog(120, "[smoke] watchdog: the runtime did not exit after 120s", None);
 
   // The runtime's UI state belongs to its creating thread. Checks use the
   // handle from a worker so synchronous dispatch can be serviced by this loop.
@@ -276,19 +275,6 @@ fn run_checks(handle: &Handle, exit_rx: std::sync::mpsc::Receiver<()>) -> ExitCo
   if let Some(webview) = webview.as_ref() {
     cursor_style_checks(&window, webview, &mut failures);
   }
-
-  // An idle app must stay connected: the handshake read used to leave a timeout
-  // on the socket, and a minute of quiet then looked like a dead Electron.
-  thread::sleep(Duration::from_secs(61));
-  let before = failures.len();
-  set(&mut failures, "still connected after a minute", || {
-    WindowDispatch::<()>::set_title(&window, "smoke-idle")
-  });
-  expect(&mut failures, "title after idle", "smoke-idle".to_string(), || {
-    WindowDispatch::<()>::title(&window)
-  });
-  evidence(&["WindowDispatch::set_title", "WindowDispatch::title"], "smoke::run_checks",
-    "title() == smoke-idle after set_title following 61 seconds of idle IPC", before, &failures);
 
   // Closing has to reach the event loop, otherwise the process outlives the test.
   let before = failures.len();

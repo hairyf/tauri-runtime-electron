@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
-//! A real runtime, without windows. Like runtime_smoke, isolate process exit and
-//! bound hangs in a child so a lifecycle regression cannot stop the test runner.
+//! A real runtime, without windows. Like runtime_smoke, isolates the veto and
+//! run_return contract in a child so a lifecycle regression cannot stop the test
+//! runner. `Runtime::run` and its process exit code are covered by the isolated
+//! child in desktop_behavior_smoke.
 
 use std::{
   process::{Command, Stdio},
@@ -21,29 +23,30 @@ fn main() {
     return;
   }
 
-  for (mode, expected) in [("return", 0), ("restart", 0), ("run", 23)] {
-    let mut child = Command::new(std::env::current_exe().unwrap())
-      .env("TAURI_ELECTRON_LIFECYCLE_CHILD", mode)
-      .stdout(Stdio::inherit())
-      .stderr(Stdio::inherit())
-      .spawn()
-      .expect("run lifecycle child");
-    eprintln!("[lifecycle] mode={mode} child_pid={} started", child.id());
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-      match child.try_wait().expect("wait for lifecycle child") {
-        Some(status) => {
-          eprintln!("[lifecycle] mode={mode} child_pid={} exited={status}", child.id());
-          assert_eq!(status.code(), Some(expected), "{mode}: {status}");
-          break;
-        }
-        None if Instant::now() >= deadline => {
-          let _ = child.kill();
-          let _ = child.wait();
-          panic!("{mode}: runtime did not exit within 60s");
-        }
-        None => thread::sleep(Duration::from_millis(100)),
+  // One child covers the veto/re-request contract. `Runtime::run` and its
+  // process exit code live in desktop_behavior_smoke's isolated run child.
+  let mode = "return";
+  let mut child = Command::new(std::env::current_exe().unwrap())
+    .env("TAURI_ELECTRON_LIFECYCLE_CHILD", mode)
+    .stdout(Stdio::inherit())
+    .stderr(Stdio::inherit())
+    .spawn()
+    .expect("run lifecycle child");
+  eprintln!("[lifecycle] mode={mode} child_pid={} started", child.id());
+  let deadline = Instant::now() + Duration::from_secs(60);
+  loop {
+    match child.try_wait().expect("wait for lifecycle child") {
+      Some(status) => {
+        eprintln!("[lifecycle] mode={mode} child_pid={} exited={status}", child.id());
+        assert_eq!(status.code(), Some(0), "{mode}: {status}");
+        break;
       }
+      None if Instant::now() >= deadline => {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("{mode}: runtime did not exit within 60s");
+      }
+      None => thread::sleep(Duration::from_millis(100)),
     }
   }
 }
@@ -116,8 +119,6 @@ fn exercise(mode: &str) {
   <ElectronRuntimeHandle as RuntimeHandle<()>>::request_exit(&handle, 17).unwrap();
   let accepted = match mode {
     "return" => -7,
-    "restart" => i32::MAX,
-    "run" => 23,
     _ => panic!("unknown lifecycle mode"),
   };
   let seen = Arc::new(Mutex::new(Vec::new()));
@@ -145,10 +146,6 @@ fn exercise(mode: &str) {
       _ => {}
     }
   };
-  if mode == "run" {
-    <ElectronRuntime as Runtime<()>>::run(runtime, callback);
-    panic!("run must exit the process, not return");
-  }
   assert_eq!(
     <ElectronRuntime as Runtime<()>>::run_return(runtime, callback),
     accepted

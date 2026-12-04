@@ -18,6 +18,9 @@ type App = tauri::AppHandle<ElectronRuntime>;
 type Window = tauri::WebviewWindow<ElectronRuntime>;
 const WAIT: Duration = Duration::from_secs(8);
 
+#[path = "support/mod.rs"]
+mod support;
+
 fn assert_node_stderr(stderr: &[u8], expected: &[u8]) {
   let prefix = stderr.strip_suffix(expected).expect("Node stderr preserves requested bytes");
   #[cfg(windows)]
@@ -36,11 +39,7 @@ fn assert_node_stderr(stderr: &[u8], expected: &[u8]) {
 }
 
 fn main() -> ExitCode {
-  thread::spawn(|| {
-    thread::sleep(Duration::from_secs(100));
-    eprintln!("Tauri popup regression exceeded 100s");
-    std::process::exit(1);
-  });
+  support::watchdog(100, "Tauri popup regression exceeded 100s", Some(1));
   let origin = server();
   let (tx, rx) = mpsc::sync_channel(1);
   let app = tauri::Builder::<ElectronRuntime>::new()

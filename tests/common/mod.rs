@@ -1,10 +1,28 @@
+// Each test binary uses a different subset of these helpers (the acquisition
+// probes need only `block_on`, the Node checks only `node`), so unused ones must
+// not fail the workspace's `-D warnings`.
+#![allow(dead_code)]
+
 use std::{
+  future::Future,
   io::Read,
   path::Path,
   process::{Command, Stdio},
   thread,
   time::{Duration, Instant},
 };
+
+/// Runs one blocking check on its own current-thread Tokio runtime.
+///
+/// Every acquisition test owns one child process, so a shared runtime would
+/// outlive the test that created it; the builder is the only repeated part.
+pub fn block_on<F: Future>(future: F) -> F::Output {
+  tokio::runtime::Builder::new_current_thread()
+    .enable_all()
+    .build()
+    .expect("current-thread runtime")
+    .block_on(future)
+}
 
 // Node executes root-owned JavaScript checks; Rust owns the assertions.
 // These checks never launch Electron or children and have a parent deadline.
