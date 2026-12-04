@@ -553,6 +553,15 @@ impl RuntimeContext {
       .map(|(id, _)| *id)
   }
 
+  /// Label of a tracked window, cloned so callers may re-enter the registry.
+  fn window_label(&self, id: WindowId) -> Option<String> {
+    self
+      .windows
+      .borrow()
+      .get(&id)
+      .map(|window| window.label.clone())
+  }
+
   pub(crate) fn serial_for_window(&self, id: WindowId) -> Option<u32> {
     self
       .on_main_thread(move |context| {
@@ -592,23 +601,22 @@ impl RuntimeContext {
   /// The native handle of a window, as Electron knows it. Cached because Tauri
   /// asks for it on every menu/effect/decoration call.
   pub(crate) fn native_handle(&self, id: WindowId) -> Result<isize> {
-    if std::thread::current().id() != self.main_thread_id {
-      return self.on_main_thread(move |context| context.native_handle(id))?;
-    }
-    let serial = self
-      .serial_for_window(id)
-      .ok_or_else(|| create_window_err("window is gone".to_string()))?;
-    if let Some(handle) = self.native_handles.borrow().get(&serial) {
-      return Ok(*handle);
-    }
-    let value = self
-      .ipc
-      .call(rpc::NativeHandle { window_id: serial })
-      .map_err(|error| create_window_err(error.to_string()))?;
-    let handle = isize::try_from(value.handle)
-      .map_err(|_| create_window_err("Electron native handle exceeds pointer size".into()))?;
-    self.native_handles.borrow_mut().insert(serial, handle);
-    Ok(handle)
+    self.on_main_thread(move |context| {
+      let serial = context
+        .serial_for_window(id)
+        .ok_or_else(|| create_window_err("window is gone".to_string()))?;
+      if let Some(handle) = context.native_handles.borrow().get(&serial) {
+        return Ok(*handle);
+      }
+      let value = context
+        .ipc
+        .call(rpc::NativeHandle { window_id: serial })
+        .map_err(|error| create_window_err(error.to_string()))?;
+      let handle = isize::try_from(value.handle)
+        .map_err(|_| create_window_err("Electron native handle exceeds pointer size".into()))?;
+      context.native_handles.borrow_mut().insert(serial, handle);
+      Ok(handle)
+    })?
   }
 
   #[cfg(target_os = "linux")]
@@ -635,21 +643,20 @@ impl RuntimeContext {
 
   #[cfg(windows)]
   pub(crate) fn menu_owner_window(&self, id: WindowId) -> Result<isize> {
-    if std::thread::current().id() != self.main_thread_id {
-      return self.on_main_thread(move |context| context.menu_owner_window(id))?;
-    }
-    let mut windows = self.windows.borrow_mut();
-    let window = windows
-      .get_mut(&id)
-      .ok_or_else(|| create_window_err("window is gone".into()))?;
-    if window.menu_owner.is_none() {
-      window.menu_owner = crate::window::imp::MenuOwner::new();
-    }
-    window
-      .menu_owner
-      .as_ref()
-      .map(|owner| owner.handle)
-      .ok_or_else(|| create_window_err("could not create menu owner".into()))
+    self.on_main_thread(move |context| {
+      let mut windows = context.windows.borrow_mut();
+      let window = windows
+        .get_mut(&id)
+        .ok_or_else(|| create_window_err("window is gone".into()))?;
+      if window.menu_owner.is_none() {
+        window.menu_owner = crate::window::imp::MenuOwner::new();
+      }
+      window
+        .menu_owner
+        .as_ref()
+        .map(|owner| owner.handle)
+        .ok_or_else(|| create_window_err("could not create menu owner".into()))
+    })?
   }
 
   #[cfg(windows)]
@@ -1016,7 +1023,7 @@ impl ElectronRuntime {
     // command line and are installed before `app.whenReady()`. `asset` is not in
     // Tauri's `custom_schemes` (its handler is registered per webview), but it
     // needs the same privileges for `convertFileSrc` fetches to work.
-    let mut schemes: Vec<String> = ["ipc", "tauri", "asset"]
+    let mut schemes: Vec<String> = DEFAULT_SCHEMES
       .iter()
       .map(|scheme| scheme.to_string())
       .collect();
@@ -1449,30 +1456,34 @@ impl ElectronRuntime {
           let owner = event["params"]["webviewId"].as_u64().and_then(|id| u32::try_from(id).ok());
           let owner = owner.filter(|owner| self.context.protocol_handlers.borrow().contains_key(&("ipc".into(), Some(*owner))));
           if owner.is_some_and(|owner| !crate::command_bridge::webview_ready(&self.context.ipc.client(), owner)) {
-            let mut pending = self.pending_ipc.borrow_mut();
-            if pending.len() < 256 { pending.push_back(event); } else { self.reject_ipc(&event, 503); }
+            if self.pending_ipc.borrow().len() < 256 {
+              self.pending_ipc.borrow_mut().push_back(event);
+            } else {
+              self.reject_ipc(&event, 503);
+            }
             continue;
           }
         }
+        let name = event["event"].as_str();
+        let params = &event["params"];
         if let (Some(state), Some(id)) = (
-          event["event"].as_str().and_then(crate::load_state::WebviewLoadState::from_event),
-          event["params"]["webviewId"].as_u64().and_then(|id| u32::try_from(id).ok()),
+          name.and_then(crate::load_state::WebviewLoadState::from_event),
+          params["webviewId"].as_u64().and_then(|id| u32::try_from(id).ok()),
         ) {
           self.context.load_states.borrow_mut().insert(id, state);
           let handler = self.context.load_state_handlers.borrow().get(&id).cloned();
           if let Some(handler) = handler { handler(state); }
         }
-        match event["event"].as_str() {
+        match name {
           #[cfg(target_os = "macos")]
           Some("app.menuCommand") => {
-            if let Some(command) = event["params"]["commandId"].as_u64().and_then(|id| u32::try_from(id).ok()) {
+            if let Some(command) = params["commandId"].as_u64().and_then(|id| u32::try_from(id).ok()) {
               let item = self.menu_mirror.borrow_mut().command(command);
               if let Some(item) = item { crate::macos_menu::dispatch(&item); }
             }
           }
           #[cfg(windows)]
           Some("menu.command") => {
-            let params = &event["params"];
             let Some(serial) = params["windowId"]
               .as_u64()
               .and_then(|id| u32::try_from(id).ok())
@@ -1501,7 +1512,6 @@ impl ElectronRuntime {
             }
           }
           Some("window.themeChanged") => {
-            let params = &event["params"];
             let Some(serial) = params["windowId"]
               .as_u64()
               .and_then(|id| u32::try_from(id).ok())
@@ -1526,13 +1536,7 @@ impl ElectronRuntime {
                 eprintln!("[electron] native caption theme failed: {error}");
               }
             }
-            let label = self
-              .context
-              .windows
-              .borrow()
-              .get(&id)
-              .map(|window| window.label.clone());
-            if let Some(label) = label {
+            if let Some(label) = self.context.window_label(id) {
               self
                 .context
                 .emit_window_event(id, &WindowEvent::ThemeChanged(theme));
@@ -1543,7 +1547,6 @@ impl ElectronRuntime {
             }
           }
           Some("browser.openRequested") => {
-            let params = &event["params"];
             if let (Some(id), Some(lease), Some(url)) = (
               params["webviewId"].as_u64().and_then(|id| u32::try_from(id).ok()),
               params["lease"].as_str(), params["url"].as_str(),
@@ -1553,7 +1556,6 @@ impl ElectronRuntime {
             }
           }
           Some("webview.attached") => {
-            let params = &event["params"];
             let (Some(serial), Some(window_serial)) = (
               params["webviewId"]
                 .as_u64()
@@ -1565,7 +1567,7 @@ impl ElectronRuntime {
             self.context.attach_guest(serial, window_serial);
           }
           Some("webview.closed") => {
-            if let Some(serial) = event["params"]["webviewId"]
+            if let Some(serial) = params["webviewId"]
               .as_u64()
               .and_then(|id| u32::try_from(id).ok())
             {
@@ -1580,14 +1582,14 @@ impl ElectronRuntime {
             }
           }
           Some("window.closeRequested") => {
-            let serial = event["params"]["windowId"].as_u64().unwrap_or_default() as u32;
+            let serial = params["windowId"].as_u64().unwrap_or_default() as u32;
             let Some(id) = self.context.window_for_serial(serial) else {
               continue;
             };
             close_window(&self.context, id, &mut callback);
           }
           Some("window.closed") => {
-            let serial = event["params"]["windowId"].as_u64().unwrap_or_default() as u32;
+            let serial = params["windowId"].as_u64().unwrap_or_default() as u32;
             let Some(id) = self.context.window_for_serial(serial) else {
               continue;
             };
@@ -1597,18 +1599,11 @@ impl ElectronRuntime {
             }
           }
           Some("window.event") => {
-            let params = &event["params"];
             let serial = params["windowId"].as_u64().unwrap_or_default() as u32;
             let Some(id) = self.context.window_for_serial(serial) else {
               continue;
             };
-            let Some(label) = self
-              .context
-              .windows
-              .borrow()
-              .get(&id)
-              .map(|window| window.label.clone())
-            else {
+            let Some(label) = self.context.window_label(id) else {
               continue;
             };
             let Some(window_event) = window_event_for(params) else {
@@ -1621,7 +1616,6 @@ impl ElectronRuntime {
             });
           }
           Some("webview.navigationCommitted") => {
-            let params = &event["params"];
             if let (Some(serial), Some(url)) = (
               params["webviewId"]
                 .as_u64()
@@ -1632,7 +1626,6 @@ impl ElectronRuntime {
             }
           }
           Some(name @ ("webview.loadStarted" | "webview.loadFinished")) => {
-            let params = &event["params"];
             let Some(serial) = params["webviewId"].as_u64() else {
               continue;
             };
@@ -1655,7 +1648,6 @@ impl ElectronRuntime {
             }
           }
           Some("webview.titleChanged") => {
-            let params = &event["params"];
             let Some(serial) = params["webviewId"].as_u64() else {
               continue;
             };
@@ -1671,7 +1663,7 @@ impl ElectronRuntime {
             }
           }
           Some("webview.processGone") => {
-            let Some(serial) = event["params"]["webviewId"]
+            let Some(serial) = params["webviewId"]
               .as_u64()
               .and_then(|serial| u32::try_from(serial).ok())
             else {
@@ -1692,19 +1684,18 @@ impl ElectronRuntime {
             }
             eprintln!(
               "[electron] webview {serial} process gone: {}",
-              event["params"]["reason"].as_str().unwrap_or("unknown")
+              params["reason"].as_str().unwrap_or("unknown")
             );
           }
           #[cfg(target_os = "macos")]
           Some("app.reopen") => {
-            if let Some(has_visible_windows) = event["params"]["hasVisibleWindows"].as_bool() {
+            if let Some(has_visible_windows) = params["hasVisibleWindows"].as_bool() {
               callback(RunEvent::Reopen {
                 has_visible_windows,
               });
             }
           }
           Some("webview.newWindow") => {
-            let params = &event["params"];
             if let Some(id) = params["id"].as_u64() {
               let response = self
                 .context
@@ -1723,7 +1714,6 @@ impl ElectronRuntime {
             }
           }
           Some("webview.navigationRequested") => {
-            let params = &event["params"];
             let (Some(id), Some(serial)) = (params["id"].as_u64(), params["webviewId"].as_u64())
             else {
               continue;
@@ -1745,7 +1735,6 @@ impl ElectronRuntime {
             }
           }
           Some("download.requested") => {
-            let params = &event["params"];
             let (Some(id), Some(serial)) = (params["id"].as_u64(), params["webviewId"].as_u64())
             else {
               continue;
@@ -1778,7 +1767,6 @@ impl ElectronRuntime {
             }
           }
           Some("download.finished") => {
-            let params = &event["params"];
             let Some(serial) = params["webviewId"].as_u64() else {
               continue;
             };
@@ -1798,7 +1786,6 @@ impl ElectronRuntime {
             }
           }
           Some("permission.requested") => {
-            let params = &event["params"];
             let (Some(id), Some(serial)) = (params["id"].as_u64(), params["webviewId"].as_u64())
             else {
               continue;
@@ -1827,7 +1814,6 @@ impl ElectronRuntime {
             }
           }
           Some("ipc.message") => {
-            let params = &event["params"];
             let Some(serial) = params["webviewId"].as_u64() else {
               continue;
             };
@@ -1851,11 +1837,10 @@ impl ElectronRuntime {
             }
           }
           Some("protocol.request") => {
-            let params = &event["params"];
             let Some(id) = params["id"].as_u64() else {
               continue;
             };
-            let scheme = params["scheme"].as_str().unwrap_or_default().to_string();
+            let scheme = params["scheme"].as_str().unwrap_or_default();
             if scheme == "ipc" && params["webviewId"].as_u64().is_none() {
               eprintln!("[electron] ipc protocol request has no authenticated webview");
               continue;
@@ -1866,7 +1851,7 @@ impl ElectronRuntime {
               .borrow()
               .iter()
               .filter(|((registered, owner), _)| {
-                registered == &scheme
+                registered.as_str() == scheme
                   && (scheme != "ipc"
                     || *owner
                       == params["webviewId"]
@@ -1907,10 +1892,12 @@ impl ElectronRuntime {
             // Never replace a real (including opaque) origin with a local one:
             // Tauri uses it to select the invocation's ACL execution context.
             // Browser-initiated requests without one use the registered owner.
-            let origin = self.context.webview_origins.borrow().get(&label).cloned();
-            set_missing_origin(request.headers_mut(), origin.as_deref());
+            {
+              let origins = self.context.webview_origins.borrow();
+              set_missing_origin(request.headers_mut(), origins.get(&label).map(String::as_str));
+            }
             let ipc = self.context.ipc.clone();
-            let request_uri = uri.clone();
+            let request_uri = uri;
             let responder: Box<UriSchemeProtocolResponder> =
               Box::new(move |response: Response<std::borrow::Cow<'static, [u8]>>| {
                 use base64::Engine;
@@ -2059,12 +2046,7 @@ fn request_close<T: UserEvent, F: FnMut(RunEvent<T>)>(
   id: WindowId,
   callback: &mut F,
 ) -> bool {
-  let Some(label) = context
-    .windows
-    .borrow()
-    .get(&id)
-    .map(|window| window.label.clone())
-  else {
+  let Some(label) = context.window_label(id) else {
     return false;
   };
 
@@ -2085,12 +2067,7 @@ fn window_closed<T: UserEvent, F: FnMut(RunEvent<T>)>(
   id: WindowId,
   callback: &mut F,
 ) -> bool {
-  let Some(label) = context
-    .windows
-    .borrow()
-    .get(&id)
-    .map(|window| window.label.clone())
-  else {
+  let Some(label) = context.window_label(id) else {
     return false;
   };
 
@@ -2188,16 +2165,27 @@ fn adopt_guest(
   Some(label)
 }
 
-#[cfg(test)]
-fn share_ipc_protocol(
-  protocols: &mut ProtocolHandlerMap,
-  host: Option<u32>,
-  serial: u32,
+/// Installs a webview's custom protocols before the page starts loading.
+///
+/// Keeping the first owner's handler for a scheme lets a session-wide protocol
+/// survive the window that registered it.
+fn register_uri_scheme_protocols<T: UserEvent>(
+  context: &RuntimeContext,
+  owner: Option<u32>,
+  pending: &mut PendingWebview<T, ElectronRuntime>,
 ) {
-  let shared = host
-    .and_then(|host| protocols.get(&("ipc".to_string(), Some(host))).cloned());
-  if let Some((label, handler)) = shared {
-    protocols.insert(("ipc".to_string(), Some(serial)), (label, handler));
+  for (scheme, handler) in pending.uri_scheme_protocols.drain() {
+    let label = pending.label.clone();
+    context
+      .protocol_handlers
+      .borrow_mut()
+      .entry((scheme.clone(), owner))
+      .or_insert_with(|| (label, Rc::from(handler)));
+    if let Err(error) = context.ipc.call(rpc::ProtocolRegister {
+      scheme: scheme.clone(),
+    }) {
+      eprintln!("[electron] failed to register protocol {scheme}: {error}");
+    }
   }
 }
 
@@ -2300,21 +2288,7 @@ pub(crate) fn create_window_impl<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'st
   }
 
   if let Some(webview) = webview.as_mut() {
-    for (scheme, handler) in webview.uri_scheme_protocols.drain() {
-      // Keep every owner's handler so closing one window does not discard the
-      // session-wide asset protocol still used by another window.
-      let owner = webview_id;
-      context
-        .protocol_handlers
-        .borrow_mut()
-        .entry((scheme.clone(), owner))
-        .or_insert_with(|| (webview.label.clone(), Rc::from(handler)));
-      if let Err(error) = context.ipc.call(rpc::ProtocolRegister {
-        scheme: scheme.clone(),
-      }) {
-        eprintln!("[electron] failed to register protocol {scheme}: {error}");
-      }
-    }
+    register_uri_scheme_protocols(context, webview_id, webview);
   }
 
   // Handlers Electron must ask about later; announced in the create payload so
@@ -2437,18 +2411,14 @@ pub(crate) fn create_window_impl<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'st
   }
 
   let webview = webview_id.map(|webview_id| DetachedWindowWebview {
-    webview: DetachedWebview {
-      label: webview
+    webview: detached_webview(
+      context,
+      webview_id,
+      webview
         .as_ref()
         .map(|pending| pending.label.clone())
         .unwrap_or_else(|| label.clone()),
-      dispatcher: ElectronWebviewDispatcher {
-        id: webview_id,
-        context: context.clone(),
-        document_generation: None,
-        last_evaluated_script: Default::default(),
-      },
-    },
+    ),
     use_https_scheme: false,
   });
 
@@ -2494,19 +2464,7 @@ pub(crate) fn create_webview_impl<T: UserEvent>(
 
   // Schemes must be installed before the page is loaded, otherwise the initial
   // `tauri://` navigation fails with ERR_FAILED.
-  for (scheme, handler) in pending.uri_scheme_protocols.drain() {
-    let owner = Some(webview_id);
-    context
-      .protocol_handlers
-      .borrow_mut()
-      .entry((scheme.clone(), owner))
-      .or_insert_with(|| (pending.label.clone(), Rc::from(handler)));
-    if let Err(error) = context.ipc.call(rpc::ProtocolRegister {
-      scheme: scheme.clone(),
-    }) {
-      eprintln!("[electron] failed to register protocol {scheme}: {error}");
-    }
-  }
+  register_uri_scheme_protocols(context, Some(webview_id), &mut pending);
 
   let policy = register_policy_handlers(context, webview_id, &mut pending);
   let mut config = webview_create_payload(&pending, webview_id, &url, policy);
@@ -2532,15 +2490,7 @@ pub(crate) fn create_webview_impl<T: UserEvent>(
   }
   register_webview_handlers::<T>(context, webview_id, &mut pending);
 
-  Ok(DetachedWebview {
-    label: pending.label,
-    dispatcher: ElectronWebviewDispatcher {
-      id: webview_id,
-      context: context.clone(),
-      document_generation: None,
-      last_evaluated_script: Default::default(),
-    },
-  })
+  Ok(detached_webview(context, webview_id, pending.label))
 }
 
 fn window_create_payload(
@@ -2653,6 +2603,22 @@ fn extra_args(args: &[String]) -> Vec<String> {
   all
 }
 
+fn detached_webview<T: UserEvent>(
+  context: &RuntimeContext,
+  webview_id: u32,
+  label: String,
+) -> DetachedWebview<T, ElectronRuntime> {
+  DetachedWebview {
+    label,
+    dispatcher: ElectronWebviewDispatcher {
+      id: webview_id,
+      context: context.clone(),
+      document_generation: None,
+      last_evaluated_script: Default::default(),
+    },
+  }
+}
+
 /// Stores Tauri's IPC handler so the run loop can feed it messages posted by
 /// the page (`window.ipc.postMessage`). The closure captures the detached
 /// webview so the stored type does not depend on `T`.
@@ -2662,15 +2628,7 @@ fn register_ipc_handler<T: UserEvent>(
   label: String,
   handler: WebviewIpcHandler<T, ElectronRuntime>,
 ) {
-  let detached = DetachedWebview::<T, ElectronRuntime> {
-    label,
-    dispatcher: ElectronWebviewDispatcher {
-      id: webview_id,
-      context: context.clone(),
-      document_generation: None,
-      last_evaluated_script: Default::default(),
-    },
-  };
+  let detached = detached_webview::<T>(context, webview_id, label);
   let handler: Rc<IpcHandler> = Rc::new(move |request| handler(detached.clone(), request));
   context
     .ipc_handlers
@@ -3352,16 +3310,5 @@ mod tests {
     assert!(!handlers.contains_key(&42));
     assert_eq!(seen.lock().unwrap().len(), 2);
 
-    let mut protocols = ProtocolHandlerMap::from([(
-      ("ipc".to_string(), Some(3)),
-      ("main".to_string(), Rc::new(|_: &str, _: Request<Vec<u8>>, _: Box<UriSchemeProtocolResponder>| {}) as Rc<UriSchemeProtocolHandler>),
-    )]);
-    share_ipc_protocol(&mut protocols, Some(3), 42);
-    let mut owners: Vec<_> = protocols.keys().map(|(_, owner)| *owner).collect();
-    owners.sort();
-    assert_eq!(owners, [Some(3), Some(42)]);
-    assert_eq!(protocols[&("ipc".to_string(), Some(42))].0, "main");
-    share_ipc_protocol(&mut protocols, Some(9), 43);
-    assert!(!protocols.contains_key(&("ipc".to_string(), Some(43))));
   }
 }
