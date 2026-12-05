@@ -1,6 +1,6 @@
 //! Tauri window effects delegated to this runtime without changing Tauri.
 
-use super::{background_material, EffectsTarget, WindowEffectsConfig, EFFECTS_TARGET};
+use super::{background_material, EffectPlatform, EffectsTarget, WindowEffectsConfig, EFFECTS_TARGET};
 use crate::{runtime::IPC_TIMEOUT, ElectronRuntime};
 use std::{ops::Deref, sync::mpsc::sync_channel};
 use tauri::{plugin::TauriPlugin, Manager};
@@ -31,8 +31,9 @@ impl Deref for Window {
 }
 
 impl Window {
-  /// Applies the first supported effect. Windows 11 22H2+ supports Acrylic,
-  /// Mica and Tabbed; other platforms and unsupported lists return an error.
+  /// Applies the first supported effect: Windows 11 22H2+ Acrylic, Mica and
+  /// Tabbed; macOS semantic materials (Sidebar, UnderWindowBackground, ...)
+  /// as vibrancy, honouring `state`. Unsupported lists return an error.
   pub fn set_effects<E: Into<Option<WindowEffectsConfig>>>(&self, effects: E) -> tauri::Result<()> {
     set_effects(&self.0, effects)
   }
@@ -71,7 +72,8 @@ pub fn set_effects<E: Into<Option<WindowEffectsConfig>>>(
   effects: E,
 ) -> tauri::Result<()> {
   let effects = effects.into();
-  let material = background_material(effects.as_ref())?;
+  let platform = EffectPlatform::current();
+  let material = background_material(effects.as_ref(), platform)?;
   on_window_target(window, move |target| target.apply(material))
 }
 

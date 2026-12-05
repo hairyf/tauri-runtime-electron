@@ -8,7 +8,7 @@ Electron preparation and process communication now live in the independent [elec
 - [build.rs](../build.rs) uses the pinned Electron `DEFAULT_VERSION`, prepares a private copy under `target/electron/<platform>-<arch>`, and records validated identity for the adapter. Source/cache lookup and verified official-release downloads happen only during the build. Linux passes only app-name metadata to native branding; its identifier is forwarded internally to startup.
 - Keep the resource map `{"target/electron":"runtime"}` and package the complete distribution, including scripts and metadata. Changing the Cargo target directory changes the source root, not the `runtime` destination.
 - [runtime.rs](../src/runtime.rs) searches bundled adjacent paths and Linux product-name paths (`../lib/<productName>/runtime`, `$APPDIR/usr/lib/<productName>/runtime`, `/usr/lib/<productName>/runtime`). Only debug builds may use the recorded staging path. Missing binaries/scripts fail immediately; startup never downloads, extracts, brands or repairs Electron.
-- [ipc.rs](https://github.com/hairyf/electron-rs/blob/59c7a19191c4a177ec74fc2f4a7d0e5aa8993b66/src/ipc.rs) owns process lifetime, bounded startup/handshake, buffered initial events, timed RPC, subscriptions and shutdown. The builder embeds its own main/preload assets; callers supply no script path.
+- [ipc.rs](https://github.com/hairyf/electron-rs/blob/7ec09b0d91de29deabdb6a6ba0f65fe461ea80c8/src/ipc.rs) owns process lifetime, bounded startup/handshake, buffered initial events, timed RPC, subscriptions and shutdown. The builder embeds its own main/preload assets; callers supply no script path.
 
 ## Configuration discovery boundary
 

@@ -218,6 +218,17 @@ pub(crate) fn rect_size(rect: &Value) -> PhysicalSize<u32> {
   }
 }
 
+/// Physical rectangle as the Electron RPC reports window geometry.
+#[cfg(windows)]
+fn rect_rectangle(rect: &Value) -> electron_rs::rpc::Rectangle {
+  electron_rs::rpc::Rectangle {
+    x: rect["x"].as_i64().unwrap_or_default() as i32,
+    y: rect["y"].as_i64().unwrap_or_default() as i32,
+    width: rect["width"].as_u64().unwrap_or_default() as u32,
+    height: rect["height"].as_u64().unwrap_or_default() as u32,
+  }
+}
+
 type ShortcutMap = HashMap<String, Box<dyn Fn() + Send + 'static>>;
 type ProtocolHandlerMap = HashMap<(String, Option<u32>), (String, Rc<UriSchemeProtocolHandler>)>;
 
@@ -266,6 +277,13 @@ struct Window {
   handlers: Vec<(WindowEventId, Rc<WindowEventHandler>)>,
   #[cfg(windows)]
   menu_owner: Option<crate::window::imp::MenuOwner>,
+  /// Physical-pixel page inset for the Windows 10 top border; zero when the
+  /// system already draws all four sides (Windows 11) or the window opts out.
+  #[cfg(windows)]
+  top_border: u32,
+  /// The inset currently applied to the DWM frame and the main webview.
+  #[cfg(windows)]
+  top_border_applied: u32,
 }
 
 #[derive(Clone)]
@@ -617,6 +635,72 @@ impl RuntimeContext {
       context.native_handles.borrow_mut().insert(serial, handle);
       Ok(handle)
     })?
+  }
+
+  /// Keeps the Windows 10 top DWM border and the page inset in sync with the
+  /// window state. Windows 11 draws the whole frame itself, so windows created
+  /// there carry `top_border == 0` and never reach the IPC below.
+  #[cfg(windows)]
+  pub(crate) fn sync_windows_top_border(
+    &self,
+    id: WindowId,
+    content: &electron_rs::rpc::Rectangle,
+    decorated: bool,
+    maximized: bool,
+    fullscreen: bool,
+  ) -> Result<()> {
+    let (top_border, applied, main_webview) = {
+      let windows = self.windows.borrow();
+      let Some(window) = windows.get(&id) else {
+        return Ok(());
+      };
+      (
+        window.top_border,
+        window.top_border_applied,
+        window.webviews.first().map(|webview| webview.serial),
+      )
+    };
+    if top_border == 0 {
+      return Ok(());
+    }
+    let target = if decorated || maximized || fullscreen {
+      0
+    } else {
+      top_border
+    };
+    if target != applied {
+      crate::platform::windows_frame::set_top_border(
+        self.native_handle(id)?,
+        target > 0,
+      )
+      .map_err(create_window_err)?;
+      if let Some(window) = self.windows.borrow_mut().get_mut(&id) {
+        window.top_border_applied = target;
+      }
+    }
+    if let Some(webview_id) = main_webview {
+      let bounds = rpc::webview::BoundsInput {
+        position: Some(rpc::webview::Position {
+          x: 0.0,
+          y: f64::from(target),
+          physical: Some(true),
+        }),
+        size: Some(rpc::webview::Extent {
+          width: f64::from(content.width),
+          height: f64::from(content.height.saturating_sub(target)),
+          physical: Some(true),
+        }),
+        physical: None,
+      };
+      self
+        .ipc
+        .call(rpc::WebviewSetBounds {
+          webview_id,
+          bounds,
+        })
+        .map_err(|error| create_window_err(error.to_string()))?;
+    }
+    Ok(())
   }
 
   #[cfg(target_os = "linux")]
@@ -1609,6 +1693,28 @@ impl ElectronRuntime {
             let Some(window_event) = window_event_for(params) else {
               continue;
             };
+            #[cfg(windows)]
+            if matches!(
+              params["event"].as_str(),
+              Some(
+                "resize"
+                  | "maximize"
+                  | "unmaximize"
+                  | "enter-full-screen"
+                  | "leave-full-screen"
+              )
+            ) {
+              let content = rect_rectangle(&params["contentBounds"]);
+              if let Err(error) = self.context.sync_windows_top_border(
+                id,
+                &content,
+                params["decorated"].as_bool().unwrap_or(false),
+                params["maximized"].as_bool().unwrap_or(false),
+                params["fullscreen"].as_bool().unwrap_or(false),
+              ) {
+                eprintln!("[electron] top border sync failed: {error}");
+              }
+            }
             self.context.emit_window_event(id, &window_event);
             callback(RunEvent::WindowEvent {
               label,
@@ -2272,6 +2378,19 @@ pub(crate) fn create_window_impl<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'st
     .as_ref()
     .and_then(|webview| webview.webview_attributes.traffic_light_position);
   let mut payload = window_create_payload(&window_builder, caption_inset, serial)?;
+  // Windows 10 draws the top DWM border only inside a frame extension, so the
+  // window stays hidden until the extension and the page inset are in place.
+  #[cfg(windows)]
+  let top_border = crate::platform::windows_frame::top_border_inset(
+    window_builder.config.decorations,
+    window_builder.config.transparent,
+  );
+  #[cfg(windows)]
+  let reveal_after_top_border = top_border > 0 && window_builder.config.visible;
+  #[cfg(windows)]
+  if reveal_after_top_border {
+    payload.defer_show = Some(true);
+  }
   #[cfg(target_os = "linux")]
   let defer_show = !window_builder.config.closable
     && window_builder.config.visible
@@ -2338,6 +2457,10 @@ pub(crate) fn create_window_impl<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'st
       handlers: Vec::new(),
       #[cfg(windows)]
       menu_owner: None,
+      #[cfg(windows)]
+      top_border,
+      #[cfg(windows)]
+      top_border_applied: 0,
     },
   );
 
@@ -2382,6 +2505,27 @@ pub(crate) fn create_window_impl<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'st
         );
       }
       register_webview_handlers::<T>(context, webview_serial, pending_webview);
+    }
+
+    #[cfg(windows)]
+    if top_border > 0 {
+      let geometry = context
+        .ipc
+        .call(rpc::Geometry { window_id: serial })
+        .map_err(|error| create_window_err(error.to_string()))?;
+      context.sync_windows_top_border(
+        id,
+        &geometry.content_bounds,
+        geometry.decorated,
+        geometry.maximized,
+        geometry.fullscreen,
+      )?;
+      if reveal_after_top_border {
+        context
+          .ipc
+          .call(rpc::WindowReady { window_id: serial })
+          .map_err(|error| create_window_err(error.to_string()))?;
+      }
     }
 
     if let Some(handler) = after_window_creation {
@@ -2521,6 +2665,16 @@ fn window_create_payload(
     if let Some(position) = caption_inset {
       let position = position.to_logical::<f64>(1.0);
       config["trafficLightPosition"] = json!({ "x": position.x, "y": position.y });
+    }
+  }
+  // Tauri's windowEffects reach Electron as platform materials: Windows picks
+  // the background material from the list itself, macOS takes one vibrancy.
+  #[cfg(target_os = "macos")]
+  if let Ok(material) = crate::window::creation_vibrancy(builder.config.window_effects.as_ref()) {
+    if let Some((vibrancy, state)) = material {
+      config["vibrancy"] = serde_json::to_value(vibrancy).map_err(|error| create_window_err(error.to_string()))?;
+      config["visualEffectState"] = serde_json::to_value(state)
+        .map_err(|error| create_window_err(error.to_string()))?;
     }
   }
   Ok(rpc::WindowCreate {
@@ -3262,6 +3416,10 @@ mod tests {
       handlers: Vec::new(),
       #[cfg(windows)]
       menu_owner: None,
+      #[cfg(windows)]
+      top_border: 0,
+      #[cfg(windows)]
+      top_border_applied: 0,
     }
   }
 
