@@ -49,7 +49,7 @@ pub(crate) use window::{
   SetSimpleFullscreen as WindowSimpleFullscreen, SetSize as WindowSize,
   SetSizeConstraints as WindowSizeConstraints, SetSkipTaskbar as WindowSkipTaskbar,
   SetTheme as WindowSetTheme, SetTitle as WindowTitle, SetTitleBarStyle as WindowTitleBarStyle,
-  PopupMenu as WindowPopupMenu, SetTrafficLight as WindowTrafficLight,
+  SetVibrancy as WindowVibrancy, PopupMenu as WindowPopupMenu, SetTrafficLight as WindowTrafficLight,
   StartDrag as WindowStartDrag,
   SetVisibleOnAllWorkspaces as WindowVisibleOnAllWorkspaces,
   Show as WindowShow, Unmaximize as WindowUnmaximize, Unminimize as WindowUnminimize,
@@ -67,7 +67,7 @@ macro_rules! window_requests {
   )*};
 }
 window_requests!(
-  BackgroundMaterial, Geometry, WindowBackgroundColor, WindowCenter, WindowClosable,
+  BackgroundMaterial, Geometry, WindowVibrancy, WindowBackgroundColor, WindowCenter, WindowClosable,
   WindowDecorations, WindowEnabled, WindowFocus, WindowFocusable, WindowFullscreen,
   WindowHide, WindowIcon, WindowIgnoreCursor, WindowMaxSize, WindowMaximizable,
   WindowMaximize, WindowMinSize, WindowMinimizable, WindowMinimize, WindowPosition,

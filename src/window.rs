@@ -82,17 +82,28 @@ impl EffectsTarget {
     Ok(())
   }
 
-  fn apply(&self, material: rpc::window::BackgroundMaterial) -> std::io::Result<()> {
-    self
+  /// Applies `material`. macOS visual effect state is creation-time only in
+  /// Electron, so a later `set_effects` changes the material but not the state.
+  fn apply(&self, material: WindowMaterial) -> std::io::Result<()> {
+    let ipc = self
       .ipc
       .upgrade()
-      .ok_or_else(|| std::io::Error::other("Electron runtime has exited"))?
-      .call(rpc::BackgroundMaterial {
-        window_id: self.serial,
-        material,
-      })
-      .map(|_| ())
-      .map_err(|error| std::io::Error::other(error.to_string()))
+      .ok_or_else(|| std::io::Error::other("Electron runtime has exited"))?;
+    let result = match material {
+      WindowMaterial::Background(material) => ipc
+        .call(rpc::BackgroundMaterial {
+          window_id: self.serial,
+          material,
+        })
+        .map(|_| ()),
+      WindowMaterial::Vibrancy(vibrancy) => ipc
+        .call(rpc::WindowVibrancy {
+          window_id: self.serial,
+          vibrancy,
+        })
+        .map(|_| ()),
+    };
+    result.map_err(|error| std::io::Error::other(error.to_string()))
   }
 }
 
@@ -113,42 +124,268 @@ fn with_effects_target<R>(target: EffectsTarget, task: impl FnOnce() -> R) -> R 
   task()
 }
 
-fn background_material(effects: Option<&WindowEffectsConfig>) -> std::io::Result<rpc::window::BackgroundMaterial> {
-  match effects.and_then(|config| {
-    config
-      .effects
-      .iter()
-      .find(|effect| matches!(effect, Effect::Acrylic | Effect::Mica | Effect::Tabbed))
-  }) {
-    Some(Effect::Acrylic) => Ok(rpc::window::BackgroundMaterial::Acrylic),
-    Some(Effect::Mica) => Ok(rpc::window::BackgroundMaterial::Mica),
-    Some(Effect::Tabbed) => Ok(rpc::window::BackgroundMaterial::Tabbed),
-    _ if effects.is_none_or(|config| config.effects.is_empty()) => Ok(rpc::window::BackgroundMaterial::None),
-    _ => Err(std::io::Error::new(
-      std::io::ErrorKind::Unsupported,
-      "Unsupported window effect: Electron supports Acrylic, Mica and Tabbed only",
-    )),
+/// The platform a window effect list is resolved against.
+///
+/// Kept platform-neutral so every mapping can be unit-tested on every build;
+/// only `current()` reads the compile target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EffectPlatform {
+  Macos,
+  Windows,
+  Unsupported,
+}
+
+impl EffectPlatform {
+  pub(crate) fn current() -> Self {
+    #[cfg(target_os = "macos")]
+    { Self::Macos }
+    #[cfg(windows)]
+    { Self::Windows }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    { Self::Unsupported }
   }
 }
 
-#[test]
-fn selects_supported_background_material_or_rejects() {
-  assert_eq!(background_material(None).unwrap(), rpc::window::BackgroundMaterial::None);
-  let mut config = WindowEffectsConfig::default();
-  assert_eq!(background_material(Some(&config)).unwrap(), rpc::window::BackgroundMaterial::None);
-  for (effect, material) in [
-    (Effect::Acrylic, rpc::window::BackgroundMaterial::Acrylic),
-    (Effect::Mica, rpc::window::BackgroundMaterial::Mica),
-    (Effect::Tabbed, rpc::window::BackgroundMaterial::Tabbed),
-  ] {
-    config.effects = vec![Effect::Blur, effect];
-    assert_eq!(background_material(Some(&config)).unwrap(), material);
+/// The material one window effect list resolves to on one platform.
+///
+/// Tauri lets an application list fallbacks; the first effect the platform can
+/// draw wins. Windows materials go through Electron's compositor, which also
+/// drives `windowEffects` at creation; macOS materials go through Electron's
+/// `setVibrancy`. Clearing (`None` or an empty list) restores the window
+/// background on both platforms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowMaterial {
+  Background(rpc::window::BackgroundMaterial),
+  Vibrancy(Option<rpc::window::Vibrancy>),
+}
+
+fn background_material(
+  effects: Option<&WindowEffectsConfig>,
+  platform: EffectPlatform,
+) -> std::io::Result<WindowMaterial> {
+  let empty = effects.is_none_or(|config| config.effects.is_empty());
+  if platform == EffectPlatform::Macos {
+    // The official Tauri/tao fallback chain for macOS: a Liquid Glass style
+    // first (macOS 26+), then the first semantic material. Electron exposes
+    // the materials as vibrancy; Liquid Glass has no Electron equivalent yet,
+    // so it is skipped here like every other effect this platform cannot draw.
+    let vibrancy = effects.and_then(|config| {
+      config.effects.iter().find_map(|effect| {
+        #[allow(deprecated)]
+        match effect {
+          Effect::Titlebar => Some(rpc::window::Vibrancy::Titlebar),
+          Effect::Selection => Some(rpc::window::Vibrancy::Selection),
+          Effect::Menu => Some(rpc::window::Vibrancy::Menu),
+          Effect::Popover => Some(rpc::window::Vibrancy::Popover),
+          Effect::Sidebar => Some(rpc::window::Vibrancy::Sidebar),
+          Effect::HeaderView => Some(rpc::window::Vibrancy::Header),
+          Effect::Sheet => Some(rpc::window::Vibrancy::Sheet),
+          Effect::WindowBackground => Some(rpc::window::Vibrancy::Window),
+          Effect::HudWindow => Some(rpc::window::Vibrancy::Hud),
+          Effect::FullScreenUI => Some(rpc::window::Vibrancy::FullscreenUi),
+          Effect::Tooltip => Some(rpc::window::Vibrancy::Tooltip),
+          Effect::ContentBackground => Some(rpc::window::Vibrancy::Content),
+          Effect::UnderWindowBackground => Some(rpc::window::Vibrancy::UnderWindow),
+          Effect::UnderPageBackground => Some(rpc::window::Vibrancy::UnderPage),
+          _ => None,
+        }
+      })
+    });
+    return match (vibrancy, empty) {
+      (Some(vibrancy), _) => Ok(WindowMaterial::Vibrancy(Some(vibrancy))),
+      (None, true) => Ok(WindowMaterial::Vibrancy(None)),
+      (None, false) => Err(unsupported_effect(
+        "macOS supports the semantic materials (Sidebar, UnderWindowBackground, ...) and the Liquid Glass styles; this Electron runtime has no material for the requested effect",
+      )),
+    };
   }
-  config.effects = vec![Effect::Blur];
-  assert!(background_material(Some(&config))
-    .unwrap_err()
-    .to_string()
-    .contains("Unsupported window effect"));
+  if platform == EffectPlatform::Windows {
+    return match effects.and_then(|config| {
+      config
+        .effects
+        .iter()
+        .find(|effect| matches!(effect, Effect::Acrylic | Effect::Mica | Effect::Tabbed))
+    }) {
+      Some(Effect::Acrylic) => Ok(WindowMaterial::Background(rpc::window::BackgroundMaterial::Acrylic)),
+      Some(Effect::Mica) => Ok(WindowMaterial::Background(rpc::window::BackgroundMaterial::Mica)),
+      Some(Effect::Tabbed) => Ok(WindowMaterial::Background(rpc::window::BackgroundMaterial::Tabbed)),
+      _ if empty => Ok(WindowMaterial::clear(platform)?),
+      _ => Err(unsupported_effect(
+        "Electron supports Acrylic, Mica and Tabbed on Windows 11 22H2+ (22621), and the macOS semantic materials on macOS",
+      )),
+    };
+  }
+  // No other desktop target has window materials; clearing is still valid.
+  if empty {
+    return Ok(WindowMaterial::clear(platform)?);
+  }
+  Err(unsupported_effect("Electron window effects need Windows 11 or macOS"))
+}
+
+impl WindowMaterial {
+  /// The material that restores the plain window background on `platform`.
+  pub(crate) fn clear(platform: EffectPlatform) -> std::io::Result<Self> {
+    match platform {
+      EffectPlatform::Windows => Ok(Self::Background(rpc::window::BackgroundMaterial::None)),
+      EffectPlatform::Macos => Ok(Self::Vibrancy(None)),
+      EffectPlatform::Unsupported => Err(unsupported_effect("window effects need Windows 11 or macOS")),
+    }
+  }
+
+  /// The effect state macOS materials should follow, when one was requested.
+  pub(crate) fn effect_state(effects: Option<&WindowEffectsConfig>) -> Option<rpc::window::VisualEffectState> {
+    effects.and_then(|config| config.state).map(|state| match state {
+      EffectState::FollowsWindowActiveState => rpc::window::VisualEffectState::FollowWindow,
+      EffectState::Active => rpc::window::VisualEffectState::Active,
+      EffectState::Inactive => rpc::window::VisualEffectState::Inactive,
+    })
+  }
+}
+
+fn unsupported_effect(reason: &str) -> std::io::Error {
+  std::io::Error::new(std::io::ErrorKind::Unsupported, format!("Unsupported window effect: {reason}"))
+}
+
+/// The macOS material a window's creation-time effects resolve to, for the
+/// `window.create` payload. An unsupported list is reported once by the
+/// dispatcher's `set_window_effects` rather than failing creation.
+///
+/// Compiled on every platform so the Windows build type-checks the macOS
+/// branch too; only the macOS create payload consumes it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn creation_vibrancy(
+  effects: Option<&WindowEffectsConfig>,
+) -> std::io::Result<Option<(rpc::window::Vibrancy, rpc::window::VisualEffectState)>> {
+  match background_material(effects, EffectPlatform::Macos)? {
+    WindowMaterial::Vibrancy(Some(vibrancy)) => Ok(Some((
+      vibrancy,
+      WindowMaterial::effect_state(effects).unwrap_or(rpc::window::VisualEffectState::FollowWindow),
+    ))),
+    WindowMaterial::Vibrancy(None) => Ok(None),
+    // Resolving for macOS never yields a Windows material.
+    WindowMaterial::Background(_) => Ok(None),
+  }
+}
+
+#[cfg(test)]
+mod effect_tests {
+  use super::*;
+
+  #[test]
+  fn none_and_empty_lists_clear_to_the_platform_background() {
+    for platform in [EffectPlatform::Windows, EffectPlatform::Macos] {
+      assert_eq!(
+        background_material(None, platform).unwrap(),
+        WindowMaterial::clear(platform).unwrap()
+      );
+      let config = WindowEffectsConfig::default();
+      assert_eq!(
+        background_material(Some(&config), platform).unwrap(),
+        WindowMaterial::clear(platform).unwrap()
+      );
+    }
+    assert!(background_material(None, EffectPlatform::Unsupported).is_err());
+  }
+
+  #[test]
+  fn windows_picks_the_first_material_or_rejects() {
+    for (effect, material) in [
+      (Effect::Acrylic, rpc::window::BackgroundMaterial::Acrylic),
+      (Effect::Mica, rpc::window::BackgroundMaterial::Mica),
+      (Effect::Tabbed, rpc::window::BackgroundMaterial::Tabbed),
+    ] {
+      let config = WindowEffectsConfig {
+        effects: vec![Effect::Blur, effect],
+        ..Default::default()
+      };
+      assert_eq!(
+        background_material(Some(&config), EffectPlatform::Windows).unwrap(),
+        WindowMaterial::Background(material)
+      );
+    }
+    let config = WindowEffectsConfig {
+      effects: vec![Effect::Sidebar],
+      ..Default::default()
+    };
+    assert!(background_material(Some(&config), EffectPlatform::Windows)
+      .unwrap_err()
+      .to_string()
+      .contains("Unsupported window effect"));
+  }
+
+  #[test]
+  fn macos_picks_the_first_semantic_material_or_clears() {
+    assert_eq!(
+      background_material(None, EffectPlatform::Macos).unwrap(),
+      WindowMaterial::Vibrancy(None)
+    );
+    for (effect, vibrancy) in [
+      (Effect::Sidebar, rpc::window::Vibrancy::Sidebar),
+      (Effect::UnderWindowBackground, rpc::window::Vibrancy::UnderWindow),
+      (Effect::HudWindow, rpc::window::Vibrancy::Hud),
+      (Effect::FullScreenUI, rpc::window::Vibrancy::FullscreenUi),
+      (Effect::HeaderView, rpc::window::Vibrancy::Header),
+      (Effect::ContentBackground, rpc::window::Vibrancy::Content),
+    ] {
+      let config = WindowEffectsConfig {
+        effects: vec![Effect::LiquidGlassRegular, effect],
+        ..Default::default()
+      };
+      assert_eq!(
+        background_material(Some(&config), EffectPlatform::Macos).unwrap(),
+        WindowMaterial::Vibrancy(Some(vibrancy))
+      );
+    }
+    let config = WindowEffectsConfig {
+      effects: vec![Effect::Acrylic],
+      ..Default::default()
+    };
+    assert!(background_material(Some(&config), EffectPlatform::Macos)
+      .unwrap_err()
+      .to_string()
+      .contains("Unsupported window effect"));
+  }
+
+  #[test]
+  fn creation_payload_resolves_macos_vibrancy_and_state() {
+    let config = WindowEffectsConfig {
+      effects: vec![Effect::Acrylic, Effect::Sidebar],
+      state: Some(EffectState::Active),
+      ..Default::default()
+    };
+    assert_eq!(
+      creation_vibrancy(Some(&config)).unwrap(),
+      Some((rpc::window::Vibrancy::Sidebar, rpc::window::VisualEffectState::Active))
+    );
+    assert_eq!(
+      creation_vibrancy(Some(&WindowEffectsConfig::default())).unwrap(),
+      None
+    );
+    assert_eq!(creation_vibrancy(None).unwrap(), None);
+    let unsupported = WindowEffectsConfig {
+      effects: vec![Effect::Acrylic],
+      ..Default::default()
+    };
+    assert!(creation_vibrancy(Some(&unsupported)).is_err());
+  }
+
+  #[test]
+  fn effect_states_map_to_electron_names() {
+    use rpc::window::VisualEffectState;
+    for (state, expected) in [
+      (EffectState::FollowsWindowActiveState, VisualEffectState::FollowWindow),
+      (EffectState::Active, VisualEffectState::Active),
+      (EffectState::Inactive, VisualEffectState::Inactive),
+    ] {
+      assert_eq!(
+        WindowMaterial::effect_state(Some(&WindowEffectsConfig {
+          state: Some(state),
+          ..Default::default()
+        })),
+        Some(expected)
+      );
+    }
+  }
 }
 
 /// Display queries shared by the window dispatcher and the runtime handle.
@@ -194,10 +431,12 @@ pub struct ElectronWindowDispatcher {
 }
 
 impl ElectronWindowDispatcher {
-  /// Apply Windows backdrop materials through Electron, which also synchronizes
-  /// Chromium's compositor. Applying window-vibrancy to its HWND alone does not.
+  /// Apply window effects through Electron: Windows backdrop materials (which
+  /// also synchronize Chromium's compositor; applying window-vibrancy to its
+  /// HWND alone does not) or macOS vibrancy materials.
   pub fn set_window_effects(&self, effects: Option<WindowEffectsConfig>) -> Result<()> {
-    background_material(effects.as_ref())
+    let platform = EffectPlatform::current();
+    background_material(effects.as_ref(), platform)
       .and_then(|material| self.effects_target.apply(material))
       .map_err(|error| create_window_err(error.to_string()))
   }

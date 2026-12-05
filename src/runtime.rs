@@ -2667,6 +2667,16 @@ fn window_create_payload(
       config["trafficLightPosition"] = json!({ "x": position.x, "y": position.y });
     }
   }
+  // Tauri's windowEffects reach Electron as platform materials: Windows picks
+  // the background material from the list itself, macOS takes one vibrancy.
+  #[cfg(target_os = "macos")]
+  if let Ok(material) = crate::window::creation_vibrancy(builder.config.window_effects.as_ref()) {
+    if let Some((vibrancy, state)) = material {
+      config["vibrancy"] = serde_json::to_value(vibrancy).map_err(|error| create_window_err(error.to_string()))?;
+      config["visualEffectState"] = serde_json::to_value(state)
+        .map_err(|error| create_window_err(error.to_string()))?;
+    }
+  }
   Ok(rpc::WindowCreate {
     window_id: serial,
     // Keep unmodeled Tauri settings in the upstream config's extension map.

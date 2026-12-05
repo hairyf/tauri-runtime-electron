@@ -132,7 +132,7 @@ fn main() {
 
 ## Limits
 
-- Window effects (Acrylic, Mica, Tabbed) need Windows 11 22H2 (22621)+; unsupported platforms or effect lists error out.
+- Window effects need Windows 11 22H2 (22621)+ for Acrylic/Mica/Tabbed, or macOS for the semantic materials (Sidebar, UnderWindowBackground, ...) applied as vibrancy with the requested effect state; unsupported platforms or effect lists error out.
 - Undecorated, opaque windows on Windows 10 get the missing top border through a one-pixel DWM frame extension; the main webview keeps a one-pixel top inset while that border is shown (maximized/fullscreen/decorated states drop it). Windows 11 and other platforms are unchanged.
 - Windows attached menus are mirrored through a Rust UI-thread owner; macOS/Linux native menus and popup placement are unverified.
 - `with_webview` cannot expose another process's WebView2, GTK, or AppKit objects; it errors instead of calling back.
