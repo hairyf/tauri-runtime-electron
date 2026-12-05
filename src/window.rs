@@ -82,24 +82,26 @@ impl EffectsTarget {
     Ok(())
   }
 
-  /// Applies `material`. macOS visual effect state is creation-time only in
-  /// Electron, so a later `set_effects` changes the material but not the state.
-  fn apply(&self, material: WindowMaterial) -> std::io::Result<()> {
+  /// Applies `effect`. Electron updates the material and its activity state in
+  /// the same request, so a later `set_effects` can change the state too.
+  fn apply(&self, effect: WindowEffect) -> std::io::Result<()> {
     let ipc = self
       .ipc
       .upgrade()
       .ok_or_else(|| std::io::Error::other("Electron runtime has exited"))?;
-    let result = match material {
+    let result = match effect.material {
       WindowMaterial::Background(material) => ipc
         .call(rpc::BackgroundMaterial {
           window_id: self.serial,
           material,
+          state: effect.state,
         })
         .map(|_| ()),
       WindowMaterial::Vibrancy(vibrancy) => ipc
         .call(rpc::WindowVibrancy {
           window_id: self.serial,
           vibrancy,
+          state: effect.state,
         })
         .map(|_| ()),
     };
@@ -159,11 +161,20 @@ pub(crate) enum WindowMaterial {
   Vibrancy(Option<rpc::window::Vibrancy>),
 }
 
+/// A resolved window effect: the platform material plus the activity state
+/// Tauri asked it to keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WindowEffect {
+  material: WindowMaterial,
+  state: Option<rpc::window::VisualEffectState>,
+}
+
 fn background_material(
   effects: Option<&WindowEffectsConfig>,
   platform: EffectPlatform,
-) -> std::io::Result<WindowMaterial> {
+) -> std::io::Result<WindowEffect> {
   let empty = effects.is_none_or(|config| config.effects.is_empty());
+  let state = effect_state(effects);
   if platform == EffectPlatform::Macos {
     // The official Tauri/tao fallback chain for macOS: a Liquid Glass style
     // first (macOS 26+), then the first semantic material. Electron exposes
@@ -192,8 +203,11 @@ fn background_material(
       })
     });
     return match (vibrancy, empty) {
-      (Some(vibrancy), _) => Ok(WindowMaterial::Vibrancy(Some(vibrancy))),
-      (None, true) => Ok(WindowMaterial::Vibrancy(None)),
+      (Some(vibrancy), _) => Ok(WindowEffect {
+        material: WindowMaterial::Vibrancy(Some(vibrancy)),
+        state,
+      }),
+      (None, true) => Ok(WindowEffect::clear(platform)?),
       (None, false) => Err(unsupported_effect(
         "macOS supports the semantic materials (Sidebar, UnderWindowBackground, ...) and the Liquid Glass styles; this Electron runtime has no material for the requested effect",
       )),
@@ -206,10 +220,19 @@ fn background_material(
         .iter()
         .find(|effect| matches!(effect, Effect::Acrylic | Effect::Mica | Effect::Tabbed))
     }) {
-      Some(Effect::Acrylic) => Ok(WindowMaterial::Background(rpc::window::BackgroundMaterial::Acrylic)),
-      Some(Effect::Mica) => Ok(WindowMaterial::Background(rpc::window::BackgroundMaterial::Mica)),
-      Some(Effect::Tabbed) => Ok(WindowMaterial::Background(rpc::window::BackgroundMaterial::Tabbed)),
-      _ if empty => Ok(WindowMaterial::clear(platform)?),
+      Some(Effect::Acrylic) => Ok(WindowEffect {
+        material: WindowMaterial::Background(rpc::window::BackgroundMaterial::Acrylic),
+        state,
+      }),
+      Some(Effect::Mica) => Ok(WindowEffect {
+        material: WindowMaterial::Background(rpc::window::BackgroundMaterial::Mica),
+        state,
+      }),
+      Some(Effect::Tabbed) => Ok(WindowEffect {
+        material: WindowMaterial::Background(rpc::window::BackgroundMaterial::Tabbed),
+        state,
+      }),
+      _ if empty => Ok(WindowEffect::clear(platform)?),
       _ => Err(unsupported_effect(
         "Electron supports Acrylic, Mica and Tabbed on Windows 11 22H2+ (22621), and the macOS semantic materials on macOS",
       )),
@@ -217,9 +240,19 @@ fn background_material(
   }
   // No other desktop target has window materials; clearing is still valid.
   if empty {
-    return Ok(WindowMaterial::clear(platform)?);
+    return Ok(WindowEffect::clear(platform)?);
   }
   Err(unsupported_effect("Electron window effects need Windows 11 or macOS"))
+}
+
+impl WindowEffect {
+  /// The effect that restores the plain window background; it carries no state.
+  pub(crate) fn clear(platform: EffectPlatform) -> std::io::Result<Self> {
+    Ok(Self {
+      material: WindowMaterial::clear(platform)?,
+      state: None,
+    })
+  }
 }
 
 impl WindowMaterial {
@@ -231,15 +264,19 @@ impl WindowMaterial {
       EffectPlatform::Unsupported => Err(unsupported_effect("window effects need Windows 11 or macOS")),
     }
   }
+}
 
-  /// The effect state macOS materials should follow, when one was requested.
-  pub(crate) fn effect_state(effects: Option<&WindowEffectsConfig>) -> Option<rpc::window::VisualEffectState> {
-    effects.and_then(|config| config.state).map(|state| match state {
-      EffectState::FollowsWindowActiveState => rpc::window::VisualEffectState::FollowWindow,
-      EffectState::Active => rpc::window::VisualEffectState::Active,
-      EffectState::Inactive => rpc::window::VisualEffectState::Inactive,
-    })
-  }
+/// The activity state a Tauri effect list asks Electron to keep.
+///
+/// Electron materials accept the same three values: `followWindow` follows the
+/// window's focus, `active` keeps the active look while unfocused, and
+/// `inactive` keeps the inactive look while focused.
+fn effect_state(effects: Option<&WindowEffectsConfig>) -> Option<rpc::window::VisualEffectState> {
+  effects.and_then(|config| config.state).map(|state| match state {
+    EffectState::FollowsWindowActiveState => rpc::window::VisualEffectState::FollowWindow,
+    EffectState::Active => rpc::window::VisualEffectState::Active,
+    EffectState::Inactive => rpc::window::VisualEffectState::Inactive,
+  })
 }
 
 fn unsupported_effect(reason: &str) -> std::io::Error {
@@ -257,13 +294,22 @@ pub(crate) fn creation_vibrancy(
   effects: Option<&WindowEffectsConfig>,
 ) -> std::io::Result<Option<(rpc::window::Vibrancy, rpc::window::VisualEffectState)>> {
   match background_material(effects, EffectPlatform::Macos)? {
-    WindowMaterial::Vibrancy(Some(vibrancy)) => Ok(Some((
+    WindowEffect {
+      material: WindowMaterial::Vibrancy(Some(vibrancy)),
+      state,
+    } => Ok(Some((
       vibrancy,
-      WindowMaterial::effect_state(effects).unwrap_or(rpc::window::VisualEffectState::FollowWindow),
+      state.unwrap_or(rpc::window::VisualEffectState::FollowWindow),
     ))),
-    WindowMaterial::Vibrancy(None) => Ok(None),
+    WindowEffect {
+      material: WindowMaterial::Vibrancy(None),
+      ..
+    } => Ok(None),
     // Resolving for macOS never yields a Windows material.
-    WindowMaterial::Background(_) => Ok(None),
+    WindowEffect {
+      material: WindowMaterial::Background(_),
+      ..
+    } => Ok(None),
   }
 }
 
@@ -271,17 +317,37 @@ pub(crate) fn creation_vibrancy(
 mod effect_tests {
   use super::*;
 
+  fn background(
+    material: rpc::window::BackgroundMaterial,
+    state: Option<rpc::window::VisualEffectState>,
+  ) -> WindowEffect {
+    WindowEffect {
+      material: WindowMaterial::Background(material),
+      state,
+    }
+  }
+
+  fn vibrancy_effect(
+    vibrancy: Option<rpc::window::Vibrancy>,
+    state: Option<rpc::window::VisualEffectState>,
+  ) -> WindowEffect {
+    WindowEffect {
+      material: WindowMaterial::Vibrancy(vibrancy),
+      state,
+    }
+  }
+
   #[test]
   fn none_and_empty_lists_clear_to_the_platform_background() {
     for platform in [EffectPlatform::Windows, EffectPlatform::Macos] {
       assert_eq!(
         background_material(None, platform).unwrap(),
-        WindowMaterial::clear(platform).unwrap()
+        WindowEffect::clear(platform).unwrap()
       );
       let config = WindowEffectsConfig::default();
       assert_eq!(
         background_material(Some(&config), platform).unwrap(),
-        WindowMaterial::clear(platform).unwrap()
+        WindowEffect::clear(platform).unwrap()
       );
     }
     assert!(background_material(None, EffectPlatform::Unsupported).is_err());
@@ -300,7 +366,7 @@ mod effect_tests {
       };
       assert_eq!(
         background_material(Some(&config), EffectPlatform::Windows).unwrap(),
-        WindowMaterial::Background(material)
+        background(material, None)
       );
     }
     let config = WindowEffectsConfig {
@@ -314,10 +380,75 @@ mod effect_tests {
   }
 
   #[test]
+  fn windows_material_request_carries_the_requested_state() {
+    // Issue #22: AlwaysActive must reach the renderer, not stop at the effect list.
+    let config = WindowEffectsConfig {
+      effects: vec![Effect::Blur, Effect::Acrylic],
+      state: Some(EffectState::Active),
+      ..Default::default()
+    };
+    let effect = background_material(Some(&config), EffectPlatform::Windows).unwrap();
+    assert_eq!(
+      effect,
+      background(
+        rpc::window::BackgroundMaterial::Acrylic,
+        Some(rpc::window::VisualEffectState::Active)
+      )
+    );
+    let request = rpc::BackgroundMaterial {
+      window_id: 7,
+      material: rpc::window::BackgroundMaterial::Acrylic,
+      state: effect.state,
+    };
+    let payload = serde_json::to_value(&request).unwrap();
+    assert_eq!(payload["material"], "acrylic");
+    assert_eq!(payload["state"], "active");
+
+    // Without a requested state the field stays off the wire and the renderer
+    // keeps Electron's native default.
+    let config = WindowEffectsConfig {
+      effects: vec![Effect::Mica],
+      ..Default::default()
+    };
+    let effect = background_material(Some(&config), EffectPlatform::Windows).unwrap();
+    let request = rpc::BackgroundMaterial {
+      window_id: 7,
+      material: rpc::window::BackgroundMaterial::Mica,
+      state: effect.state,
+    };
+    let payload = serde_json::to_value(&request).unwrap();
+    assert_eq!(payload["material"], "mica");
+    assert!(payload.get("state").is_none());
+  }
+
+  #[test]
+  fn macos_material_request_carries_the_requested_state() {
+    let config = WindowEffectsConfig {
+      effects: vec![Effect::Sidebar],
+      state: Some(EffectState::Inactive),
+      ..Default::default()
+    };
+    let effect = background_material(Some(&config), EffectPlatform::Macos).unwrap();
+    assert_eq!(
+      effect,
+      vibrancy_effect(
+        Some(rpc::window::Vibrancy::Sidebar),
+        Some(rpc::window::VisualEffectState::Inactive)
+      )
+    );
+    let request = rpc::WindowVibrancy {
+      window_id: 7,
+      vibrancy: Some(rpc::window::Vibrancy::Sidebar),
+      state: effect.state,
+    };
+    assert_eq!(serde_json::to_value(&request).unwrap()["state"], "inactive");
+  }
+
+  #[test]
   fn macos_picks_the_first_semantic_material_or_clears() {
     assert_eq!(
       background_material(None, EffectPlatform::Macos).unwrap(),
-      WindowMaterial::Vibrancy(None)
+      vibrancy_effect(None, None)
     );
     for (effect, vibrancy) in [
       (Effect::Sidebar, rpc::window::Vibrancy::Sidebar),
@@ -333,7 +464,7 @@ mod effect_tests {
       };
       assert_eq!(
         background_material(Some(&config), EffectPlatform::Macos).unwrap(),
-        WindowMaterial::Vibrancy(Some(vibrancy))
+        vibrancy_effect(Some(vibrancy), None)
       );
     }
     let config = WindowEffectsConfig {
@@ -378,7 +509,7 @@ mod effect_tests {
       (EffectState::Inactive, VisualEffectState::Inactive),
     ] {
       assert_eq!(
-        WindowMaterial::effect_state(Some(&WindowEffectsConfig {
+        effect_state(Some(&WindowEffectsConfig {
           state: Some(state),
           ..Default::default()
         })),
@@ -437,7 +568,7 @@ impl ElectronWindowDispatcher {
   pub fn set_window_effects(&self, effects: Option<WindowEffectsConfig>) -> Result<()> {
     let platform = EffectPlatform::current();
     background_material(effects.as_ref(), platform)
-      .and_then(|material| self.effects_target.apply(material))
+      .and_then(|effect| self.effects_target.apply(effect))
       .map_err(|error| create_window_err(error.to_string()))
   }
 

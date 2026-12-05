@@ -73,8 +73,8 @@ pub fn set_effects<E: Into<Option<WindowEffectsConfig>>>(
 ) -> tauri::Result<()> {
   let effects = effects.into();
   let platform = EffectPlatform::current();
-  let material = background_material(effects.as_ref(), platform)?;
-  on_window_target(window, move |target| target.apply(material))
+  let effect = background_material(effects.as_ref(), platform)?;
+  on_window_target(window, move |target| target.apply(effect))
 }
 
 /// Clears effects on an existing official Tauri window.

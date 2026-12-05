@@ -12,8 +12,8 @@ export declare class Window extends TauriWindow {
   /**
    * Requires electron-window:allow-set-effects. The first supported effect applies:
    * Windows 11 build 22621+ supports Acrylic, Mica and Tabbed; macOS supports the
-   * semantic materials (Sidebar, UnderWindowBackground, ...) as vibrancy and
-   * honours the effect state.
+   * semantic materials (Sidebar, UnderWindowBackground, ...) as vibrancy. Both
+   * platforms honour the requested effect state, including on later calls.
    */
   setEffects(effects: Effects): Promise<void>
   /** Clears native effects and restores the transparent background; native errors reject. */
