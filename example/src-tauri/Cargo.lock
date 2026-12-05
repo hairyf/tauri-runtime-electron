@@ -695,7 +695,7 @@ dependencies = [
 [[package]]
 name = "electron-rs"
 version = "0.1.0"
-source = "git+https://github.com/hairyf/electron-rs.git?rev=7ec09b0d91de29deabdb6a6ba0f65fe461ea80c8#7ec09b0d91de29deabdb6a6ba0f65fe461ea80c8"
+source = "git+https://github.com/hairyf/electron-rs.git?rev=7b8822fe6dd5726f789a3eb84e533ae6b6347091#7b8822fe6dd5726f789a3eb84e533ae6b6347091"
 dependencies = [
  "base64 0.22.1",
  "log",

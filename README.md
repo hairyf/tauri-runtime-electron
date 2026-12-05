@@ -44,6 +44,23 @@ fn main() {
 
 The build reads `productName`, `identifier`, and `bundle.icon` from the Tauri config, then prepares Electron `44.7.0` by default through [electron-rs](https://github.com/hairyf/electron-rs), from a local cache or the verified official download. Startup never downloads, extracts, brands, or repairs Electron.
 
+A consuming package can override the release or download mirror per target in
+its own `Cargo.toml`:
+
+```toml
+[package.metadata.tauri-runtime-electron]
+version = "43.7.7" # optional default for every target
+
+[package.metadata.tauri-runtime-electron.targets.x86_64-unknown-linux-gnu]
+mirror = "https://npmmirror.com/mirrors/electron" # optional
+```
+
+The target key is the Cargo target triple. Archives and `SHASUMS256.txt`
+resolve from `<mirror>/v<version>/`, so a GitHub release directory works as the
+mirror base too. Targets without an entry keep the stock `44.7.0` download; a
+`version` alone switches to that official release, and electron-rs still
+verifies the archive checksum.
+
 ## Bundle
 
 Map the prepared distribution into the application resources:

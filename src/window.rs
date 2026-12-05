@@ -82,8 +82,8 @@ impl EffectsTarget {
     Ok(())
   }
 
-  /// Applies `material`. macOS visual effect state is creation-time only in
-  /// Electron, so a later `set_effects` changes the material but not the state.
+  /// Applies `material`. A later `set_effects` changes the material but keeps
+  /// the creation-time visual effect state.
   fn apply(&self, material: WindowMaterial) -> std::io::Result<()> {
     let ipc = self
       .ipc
@@ -94,12 +94,14 @@ impl EffectsTarget {
         .call(rpc::BackgroundMaterial {
           window_id: self.serial,
           material,
+          state: None,
         })
         .map(|_| ()),
       WindowMaterial::Vibrancy(vibrancy) => ipc
         .call(rpc::WindowVibrancy {
           window_id: self.serial,
           vibrancy,
+          state: None,
         })
         .map(|_| ()),
     };
