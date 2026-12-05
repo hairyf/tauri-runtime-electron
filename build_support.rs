@@ -49,6 +49,32 @@ pub struct AppConfig {
   pub inputs: Vec<PathBuf>,
 }
 
+/// A just-exited Electron process or an antivirus scan can briefly hold the
+/// staged Electron image, and publishing then fails with `Access is denied`
+/// while renaming the distribution directory. Every attempt restages from
+/// scratch and publishes atomically, so retry only that sharing violation
+/// instead of failing the build for a lock that clears in seconds.
+pub fn retry_publication<T, E: std::fmt::Display>(attempt: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+  retry_sharing_with(&[200, 400, 800, 1600, 3200], attempt)
+}
+
+fn retry_sharing_with<T, E: std::fmt::Display>(delays: &[u64], mut attempt: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+  let mut result = attempt();
+  for delay in delays {
+    let Err(error) = &result else { break };
+    if !sharing_violation(&error.to_string()) { break; }
+    std::thread::sleep(std::time::Duration::from_millis(*delay));
+    result = attempt();
+  }
+  result
+}
+
+/// `ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION` and `ERROR_LOCK_VIOLATION`
+/// as Windows reports them through `std::io::Error`.
+fn sharing_violation(message: &str) -> bool {
+  ["(os error 5)", "(os error 32)", "(os error 33)"].iter().any(|code| message.contains(code))
+}
+
 /// Keep only the Electron distribution prepared for the current `TARGET`.
 ///
 /// The host-side build-dependency copy and the target-side dependency share one
@@ -188,6 +214,31 @@ mod tests {
     let root = std::env::temp_dir().join(format!("runtime-electron-absent-{}", std::process::id()));
     let keep = root.join("darwin-arm64");
     assert_eq!(prune_foreign_distributions(&root, &keep).unwrap(), Vec::<PathBuf>::new());
+  }
+
+  #[test]
+  fn publication_retries_only_transient_sharing_violations() {
+    let mut attempts = 0;
+    let recovered: Result<&str, String> = retry_sharing_with(&[0; 5], || {
+      attempts += 1;
+      if attempts < 3 { Err("back up target/electron to target/.previous: Access is denied. (os error 5)".into()) } else { Ok("published") }
+    });
+    assert_eq!(recovered, Ok("published"), "a lock that clears must not fail the build");
+    assert_eq!(attempts, 3);
+    let mut permanent = 0;
+    let refused: Result<(), String> = retry_sharing_with(&[0; 5], || {
+      permanent += 1;
+      Err("Electron source is incompatible; supply a stock distribution".into())
+    });
+    assert!(refused.is_err(), "other errors stay fatal");
+    assert_eq!(permanent, 1, "non-sharing errors are not retried");
+    let mut busy = 0;
+    let exhausted: Result<(), String> = retry_sharing_with(&[0; 5], || {
+      busy += 1;
+      Err("rename: The process cannot access the file because it is being used by another process. (os error 32)".into())
+    });
+    assert!(exhausted.is_err(), "a lock that never clears still fails");
+    assert_eq!(busy, 6, "one attempt plus five backoff retries");
   }
 
   #[test]
