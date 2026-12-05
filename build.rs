@@ -44,7 +44,7 @@ fn prepare() -> Result<(), String> {
   }
   let builder = builder.output(&directory);
   let _preparation = build_support::lock_preparation(output_root)?;
-  let prepared = builder.build().map_err(|error| error.to_string())?;
+  let prepared = build_support::retry_publication(|| builder.build()).map_err(|error| error.to_string())?;
   if let Some(warning) = prepared.cleanup_warning {
     println!("cargo:warning={warning}");
   }
