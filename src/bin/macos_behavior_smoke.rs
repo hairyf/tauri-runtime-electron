@@ -323,13 +323,23 @@ int main(int argc, const char **argv) {
     }
     fn wait_for(&self, description: &str, fields: &[&str], check: impl Fn(&Value) -> bool) -> Check<Value> {
       let started = Instant::now();
+      // The Dock AX endpoint can return an incomplete tree for a sample while it
+      // animates a tile. Resample those gaps briefly instead of erasing the
+      // assertion, but keep the evidence honest: a field that stays unavailable
+      // is still UNKNOWN, never a pass, and non-Dock AX fields still fail fast.
+      const DOCK_RETRY: Duration = Duration::from_secs(3);
+      let mut unavailable: Option<Instant> = None;
       loop {
         let got = self.sample()?;
-        for field in fields {
-          if got[*field].is_null() {
+        if let Some(field) = fields.iter().find(|field| got[**field].is_null()) {
+          let since = *unavailable.get_or_insert_with(Instant::now);
+          if !field.starts_with("dock") || since.elapsed() >= DOCK_RETRY {
             return Err(format!("UNKNOWN: {description}: {field} unavailable; external observation: {got}"));
           }
+          thread::sleep(Duration::from_millis(100));
+          continue;
         }
+        unavailable = None;
         if check(&got) { return Ok(got) }
         if fields.contains(&"windows") && !got["axError"].is_null() {
           return Err(format!("UNKNOWN: {description}: incomplete AX observation: {got}"));
