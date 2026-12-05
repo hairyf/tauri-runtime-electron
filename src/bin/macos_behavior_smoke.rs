@@ -517,8 +517,27 @@ int main(int argc, const char **argv) {
     for (index, value) in values.iter().enumerate() { result[index] = value.as_f64().ok_or("UNKNOWN: nonnumeric AX frame")?; }
     Ok(result)
   }
+  /// The AXWebArea frame lags the window that contains it, and every titlebar
+  /// verdict is measured from it. Wait for a readable frame instead of sampling
+  /// once; a window that stays on screen without one is missing observation.
+  fn web_area(window: &Value) -> bool {
+    window["content"].as_array().is_some_and(|frame| frame.len() == 4 && frame.iter().all(Value::is_number))
+  }
+  fn unreadable_content<T>(observer: &Observer, title: &str, error: String) -> Check<T> {
+    if !error.starts_with("FAIL:") { return Err(error) }
+    let state = observer.sample()?;
+    match native_window(&state, title) {
+      Some(window) if window["onScreen"] == true && !web_area(window) =>
+        Err(format!("UNKNOWN: AXWebArea frame unavailable for {title}; external observation: {state}")),
+      _ => Err(error),
+    }
+  }
   fn caption(observer: &Observer, title: &str) -> Check<Value> {
-    let snapshot = observer.wait_for("new titlebar window must exist in the external AX/CG tree", &["windows", "cgWindows"], |state| native_window(state, title).is_some_and(|window| window["onScreen"] == true))?;
+    let snapshot = match observer.wait_for("new titlebar window must exist in the external AX/CG tree", &["windows", "cgWindows"],
+      |state| native_window(state, title).is_some_and(|window| window["onScreen"] == true && web_area(window))) {
+      Ok(snapshot) => snapshot,
+      Err(error) => return unreadable_content(observer, title, error),
+    };
     Ok(native_window(&snapshot, title).unwrap().clone())
   }
   fn inset(window: &Value) -> Check<f64> { Ok(numbers(&window["content"])?[1] - numbers(&window["frame"])?[1]) }
@@ -538,11 +557,14 @@ int main(int argc, const char **argv) {
   fn title_signature(observer: &Observer, window: &Window, title: &str) -> Check<(Value, String)> {
     WindowDispatch::<()>::set_title(&window.dispatcher, title).map_err(|error| error.to_string())?;
     // Active and inactive AppKit captions have different pixels even for the same title.
-    let state = observer.wait_for("caption target must own native foreground and main-window status", &["windows", "cgWindows", "frontPID"], |state| {
-      if native_window(state, title).is_some_and(|window| window["main"].is_null()) { return true; }
+    let state = match observer.wait_for("caption target must own native foreground and main-window status", &["windows", "cgWindows", "frontPID"], |state| {
+      if native_window(state, title).is_some_and(|window| window["main"].is_null() && web_area(window)) { return true; }
       state["active"] == true && state["frontPID"].as_u64() == Some(u64::from(observer.pid))
-        && native_window(state, title).is_some_and(|window| window["onScreen"] == true && window["main"] == true)
-    })?;
+        && native_window(state, title).is_some_and(|window| window["onScreen"] == true && window["main"] == true && web_area(window))
+    }) {
+      Ok(state) => state,
+      Err(error) => return unreadable_content(observer, title, error),
+    };
     let native = native_window(&state, title).unwrap().clone();
     if native["main"].as_bool().is_none() {
       return Err(format!("UNKNOWN: native main-window observation unavailable: {native}"));
