@@ -140,7 +140,7 @@ fn main() {
     app.setMainMenu(Some(&root));
     let mut commands = Vec::new();
     assert_eq!(
-      macos_menu::snapshot(&root, &mut commands),
+      macos_menu::snapshot(&root, &mut commands, &app),
       json!([{"label": "Application", "enabled": true, "submenu": [
         {"label": "Settings", "enabled": true, "accelerator": "Super+,", "commandId": 0}
       ]}]),
@@ -151,14 +151,14 @@ fn main() {
     settings.setKeyEquivalentModifierMask(NSEventModifierFlags::empty());
     commands.clear();
     assert_eq!(
-      macos_menu::snapshot(&root, &mut commands)[0]["submenu"][0]["accelerator"],
+      macos_menu::snapshot(&root, &mut commands, &app)[0]["submenu"][0]["accelerator"],
       json!("F5")
     );
     settings.setKeyEquivalent(&NSString::from_str("\u{f703}"));
     settings.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
     commands.clear();
     assert_eq!(
-      macos_menu::snapshot(&root, &mut commands)[0]["submenu"][0]["accelerator"],
+      macos_menu::snapshot(&root, &mut commands, &app)[0]["submenu"][0]["accelerator"],
       json!("Super+Right")
     );
     parent.setEnabled(false);
