@@ -8,6 +8,11 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### New Features
 
+- Consumers can override the Electron version and download mirror per target in
+  `[package.metadata.tauri-runtime-electron]`; the selection reaches
+  electron-rs, which verifies `SHASUMS256.txt` under `<mirror>/v<version>/`.
+  Without that metadata the stock `44.7.0` download and all existing platforms
+  behave as before.
 - `Electron::heap_size_limit(mib)` reports the V8 heap limit the bundled runtime
   really enforces. The distribution is built with V8's pointer-compression cage,
   so a `--max-old-space-size` above it is clamped without an error and without

@@ -1,7 +1,7 @@
 //! Automatic discovery for the dependency build script. No application-specific knobs.
 
 use std::{collections::BTreeMap, env, path::{Path, PathBuf}, process::Command};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tauri_utils::{config::parse, platform::Target};
 
 /// One preparation at a time: Cargo runs the build script twice for one target (as a
@@ -47,6 +47,16 @@ pub struct AppConfig {
   pub identifier: Option<String>,
   pub icon: Option<PathBuf>,
   pub inputs: Vec<PathBuf>,
+  pub electron: Option<ElectronSource>,
+}
+
+/// A consuming package's Electron override for one target, read from
+/// `[package.metadata.tauri-runtime-electron]`. `version` switches the release;
+/// `mirror` overrides the ELECTRON_MIRROR base the release is downloaded from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ElectronSource {
+  pub version: Option<String>,
+  pub mirror: Option<String>,
 }
 
 /// A just-exited Electron process or an antivirus scan can briefly hold the
@@ -98,7 +108,7 @@ pub fn prune_foreign_distributions(root: &Path, keep: &Path) -> Result<Vec<PathB
   Ok(removed)
 }
 
-pub fn discover(target_dir: &Path, target: Target) -> Result<Option<AppConfig>, String> {
+pub fn discover(target_dir: &Path, target: Target, triple: &str) -> Result<Option<AppConfig>, String> {
   let mut manifests = Vec::new();
   for seed in [env::var_os("INIT_CWD").map(PathBuf::from), env::var_os("PWD").map(PathBuf::from), target_dir.parent().map(Path::to_path_buf)].into_iter().flatten() {
     if !seed.is_absolute() { continue; }
@@ -123,20 +133,23 @@ pub fn discover(target_dir: &Path, target: Target) -> Result<Option<AppConfig>, 
       let Some(root) = path.parent() else { continue };
       if parse::folder_has_configuration_file(target, root) {
         let name = package["name"].as_str().ok_or("Cargo package has no name")?;
-        apps.insert(root.to_path_buf(), name.to_owned());
+        let electron = electron_source(&package["metadata"], triple)?;
+        apps.insert(root.to_path_buf(), (name.to_owned(), electron));
       }
     }
     if apps.len() > 1 {
       return Err(format!("cannot determine the Tauri application: multiple configs in {} ({})", manifest.display(), apps.keys().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")));
     }
-    if let Some((root, package_name)) = apps.into_iter().next() {
+    if let Some((root, (package_name, electron))) = apps.into_iter().next() {
       let (mut config, mut inputs) = parse::read_from(target, &root).map_err(|error| error.to_string())?;
       if let Some(patch) = env::var_os("TAURI_CONFIG") {
         let patch: Value = serde_json::from_str(&patch.to_string_lossy()).map_err(|error| format!("TAURI_CONFIG: {error}"))?;
         json_patch::merge(&mut config, &patch);
       }
       inputs.push(root.join("Cargo.toml"));
-      return identity(&root, &package_name, &config, target, inputs).map(Some);
+      let mut app = identity(&root, &package_name, &config, target, inputs)?;
+      app.electron = electron;
+      return Ok(Some(app));
     }
   }
   Ok(None)
@@ -178,7 +191,71 @@ fn identity(root: &Path, package_name: &str, config: &Value, target: Target, inp
   if let Some(icon) = &icon {
     if !icon.is_file() { return Err(format!("Tauri bundle icon not found: {}", icon.display())); }
   }
-  Ok(AppConfig { name, identifier, icon, inputs })
+  Ok(AppConfig { name, identifier, icon, inputs, electron: None })
+}
+
+/// Read the consuming package's per-target Electron override.
+///
+/// `metadata` is the package's `package.metadata` table from `cargo metadata`.
+/// Top-level `version` and `mirror` are defaults; `targets.<triple>` overrides
+/// them for the current build. Unknown keys fail so a typo cannot silently keep
+/// the stock Electron.
+pub fn electron_source(metadata: &Value, triple: &str) -> Result<Option<ElectronSource>, String> {
+  let Some(value) = metadata.get("tauri-runtime-electron") else { return Ok(None) };
+  let table = value.as_object().ok_or("package.metadata.tauri-runtime-electron must be a table")?;
+  let mut source = source_fields(table, true, "package.metadata.tauri-runtime-electron")?;
+  let mut selected = source.version.is_some() || source.mirror.is_some();
+  if let Some(targets) = table.get("targets") {
+    let targets = targets.as_object().ok_or("package.metadata.tauri-runtime-electron.targets must be a table")?;
+    if let Some(entry) = targets.get(triple) {
+      let context = format!("package.metadata.tauri-runtime-electron.targets.{triple}");
+      let entry = entry.as_object().ok_or_else(|| format!("{context} must be a table"))?;
+      let overrides = source_fields(entry, false, &context)?;
+      selected |= overrides.version.is_some() || overrides.mirror.is_some();
+      if overrides.version.is_some() { source.version = overrides.version; }
+      if overrides.mirror.is_some() { source.mirror = overrides.mirror; }
+    }
+  }
+  if !selected { return Ok(None); }
+  validate_source(&source, triple)?;
+  Ok(Some(source))
+}
+
+fn source_fields(table: &Map<String, Value>, allow_targets: bool, context: &str) -> Result<ElectronSource, String> {
+  for key in table.keys() {
+    let known = matches!(key.as_str(), "version" | "mirror") || (allow_targets && key == "targets");
+    if !known { return Err(format!("{context}: unknown key {key:?}")); }
+  }
+  Ok(ElectronSource {
+    version: optional_string(table, "version", context)?,
+    mirror: optional_string(table, "mirror", context)?,
+  })
+}
+
+fn optional_string(table: &Map<String, Value>, key: &str, context: &str) -> Result<Option<String>, String> {
+  match table.get(key) {
+    None | Some(Value::Null) => Ok(None),
+    Some(Value::String(value)) => Ok(Some(value.clone())),
+    _ => Err(format!("{context}.{key} must be a string")),
+  }
+}
+
+fn validate_source(source: &ElectronSource, triple: &str) -> Result<(), String> {
+  if let Some(version) = &source.version {
+    if version.is_empty() || version.len() > 100
+      || !version.starts_with(|ch: char| ch.is_ascii_digit())
+      || !version.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-'))
+    {
+      return Err(format!("package.metadata.tauri-runtime-electron: invalid Electron version {version:?} for {triple}"));
+    }
+  }
+  if let Some(mirror) = &source.mirror {
+    let scheme = mirror.starts_with("https://") || mirror.starts_with("http://");
+    if !scheme || mirror.chars().any(char::is_whitespace) {
+      return Err(format!("package.metadata.tauri-runtime-electron: Electron mirror must be an http(s) base URL without whitespace: {mirror:?}"));
+    }
+  }
+  Ok(())
 }
 
 #[cfg(test)]
@@ -239,6 +316,91 @@ mod tests {
     });
     assert!(exhausted.is_err(), "a lock that never clears still fails");
     assert_eq!(busy, 6, "one attempt plus five backoff retries");
+  }
+
+
+  #[test]
+  fn electron_source_merges_defaults_with_the_current_target() {
+    let metadata = serde_json::json!({
+      "tauri-runtime-electron": {
+        "version": "43.7.7",
+        "targets": {
+          "x86_64-unknown-linux-gnu": { "mirror": "https://example.com/electron" },
+          "aarch64-apple-darwin": { "version": "44.0.0" }
+        }
+      }
+    });
+    let linux = electron_source(&metadata, "x86_64-unknown-linux-gnu").unwrap().unwrap();
+    assert_eq!(linux.version.as_deref(), Some("43.7.7"));
+    assert_eq!(linux.mirror.as_deref(), Some("https://example.com/electron"));
+
+    let mac = electron_source(&metadata, "aarch64-apple-darwin").unwrap().unwrap();
+    assert_eq!(mac.version.as_deref(), Some("44.0.0"), "a target entry overrides the default version");
+    assert!(mac.mirror.is_none(), "the default mirror is not inherited from another target");
+
+    let windows = electron_source(&metadata, "x86_64-pc-windows-msvc").unwrap().unwrap();
+    assert_eq!(windows.version.as_deref(), Some("43.7.7"), "top-level fields apply to every target");
+    assert!(windows.mirror.is_none());
+
+    assert_eq!(electron_source(&serde_json::json!({}), "x86_64-unknown-linux-gnu").unwrap(), None);
+    assert_eq!(
+      electron_source(&serde_json::json!({"tauri-runtime-electron": {"targets": {"aarch64-apple-darwin": {"version": "44.0.0"}}}}), "x86_64-unknown-linux-gnu").unwrap(),
+      None,
+      "a map for another platform keeps this target on the stock source"
+    );
+    let mirror_only = electron_source(
+      &serde_json::json!({"tauri-runtime-electron": {"mirror": "https://mirror.invalid/electron"}}),
+      "x86_64-unknown-linux-gnu",
+    ).unwrap().unwrap();
+    assert!(mirror_only.version.is_none(), "a mirror can serve the default release");
+  }
+
+  #[test]
+  fn electron_source_rejects_incomplete_or_unsafe_values() {
+    let cases = [
+      (serde_json::json!({"tauri-runtime-electron": {"version": "../escape"}}), "invalid Electron version"),
+      (serde_json::json!({"tauri-runtime-electron": {"version": "44.0.0", "mirror": "ftp://example.com/electron"}}), "http(s) base URL"),
+      (serde_json::json!({"tauri-runtime-electron": {"version": "44.0.0", "mirror": "https://example.com/electron mirror"}}), "whitespace"),
+      (serde_json::json!({"tauri-runtime-electron": {"mirror": 1}}), "must be a string"),
+      (serde_json::json!({"tauri-runtime-electron": {"versoin": "44.0.0"}}), "unknown key"),
+      (serde_json::json!({"tauri-runtime-electron": {"version": 44}}), "must be a string"),
+      (serde_json::json!({"tauri-runtime-electron": {"targets": []}}), "targets must be a table"),
+      (serde_json::json!({"tauri-runtime-electron": {"targets": {"x86_64-unknown-linux-gnu": "version"}}}), "must be a table"),
+    ];
+    for (metadata, expected) in cases {
+      let error = electron_source(&metadata, "x86_64-unknown-linux-gnu").unwrap_err();
+      assert!(error.contains(expected), "expected {expected:?} in {error:?}");
+    }
+  }
+
+  #[test]
+  fn discovery_reads_electron_overrides_from_the_consuming_package() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("electron-discovery-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("target")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "").unwrap();
+    std::fs::write(
+      root.join("Cargo.toml"),
+      "[package]\nname = \"discovery-probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+       [package.metadata.tauri-runtime-electron.targets.x86_64-unknown-linux-gnu]\n\
+       version = \"43.7.7\"\nmirror = \"https://example.com/electron\"\n",
+    ).unwrap();
+    std::fs::write(
+      root.join("tauri.conf.json"),
+      "{\"productName\":\"Probe App\",\"identifier\":\"com.example.probe\"}",
+    ).unwrap();
+
+    let app = discover(&root.join("target"), Target::Linux, "x86_64-unknown-linux-gnu")
+      .unwrap().expect("the fixture is a Tauri application");
+    let electron = app.electron.expect("the package metadata override is discovered");
+    assert_eq!(electron.version.as_deref(), Some("43.7.7"));
+    assert_eq!(electron.mirror.as_deref(), Some("https://example.com/electron"));
+
+    let other = discover(&root.join("target"), Target::Linux, "aarch64-unknown-linux-gnu")
+      .unwrap().expect("the fixture is still a Tauri application");
+    assert!(other.electron.is_none(), "another target keeps the stock source");
+    std::fs::remove_dir_all(&root).ok();
   }
 
   #[test]

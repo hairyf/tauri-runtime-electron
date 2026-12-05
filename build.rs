@@ -13,18 +13,27 @@ fn main() {
 
 fn prepare() -> Result<(), String> {
   println!("cargo:rerun-if-changed=build_support.rs");
-  for key in ["CARGO_TARGET_DIR", "INIT_CWD", "PWD", "TAURI_CONFIG"] {
+  for key in ["CARGO_TARGET_DIR", "INIT_CWD", "PWD", "TAURI_CONFIG", "ELECTRON_MIRROR"] {
     println!("cargo:rerun-if-env-changed={key}");
   }
-  let mut builder = electron_rs::ElectronBuilder::new(electron_rs::DEFAULT_VERSION);
-  let directory = builder.directory().map_err(|error| error.to_string())?;
-  let output_root = directory.parent().ok_or("Electron output has no parent")?;
-  let target_root = output_root.parent().ok_or("Electron output has no Cargo target root")?;
   let triple = env::var("TARGET").map_err(|error| error.to_string())?;
   let target = Target::from_triple(&triple);
+  // The output directory does not depend on the version, so resolve it before
+  // application discovery can select a different Electron release.
+  let directory = electron_rs::ElectronBuilder::new(electron_rs::DEFAULT_VERSION)
+    .directory().map_err(|error| error.to_string())?;
+  let output_root = directory.parent().ok_or("Electron output has no parent")?;
+  let target_root = output_root.parent().ok_or("Electron output has no Cargo target root")?;
   // Discovery only reads application configuration, so it stays outside the
   // preparation lock, which serializes writers of the shared output directory.
-  let app = build_support::discover(target_root, target)?;
+  let app = build_support::discover(target_root, target, &triple)?;
+  let source = app.as_ref().and_then(|app| app.electron.clone());
+  let version = source.as_ref().and_then(|source| source.version.clone())
+    .unwrap_or_else(|| electron_rs::DEFAULT_VERSION.to_owned());
+  let mut builder = electron_rs::ElectronBuilder::new(version);
+  if let Some(mirror) = source.as_ref().and_then(|source| source.mirror.clone()) {
+    builder = builder.mirror(mirror);
+  }
   if let Some(app) = app {
     for input in &app.inputs {
       println!("cargo:rerun-if-changed={}", input.display());
