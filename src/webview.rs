@@ -22,6 +22,14 @@ pub fn capture_webview(webview: &tauri::Webview<ElectronRuntime>) -> tauri::Resu
   })
 }
 
+#[cfg(feature = "tauri")]
+pub async fn terminate_renderer(webview: &tauri::Webview<ElectronRuntime>, expected_url: &str) -> tauri::Result<Option<u32>> {
+  let expected_url = expected_url.to_owned();
+  let (client, webview_id) = crate::browser::route(webview, |view| Ok((view.context.ipc.client(), view.id)))?;
+  client.call(electron_rs::rpc::webview::TerminateRenderer { webview_id, expected_url })
+    .await.map_err(|error| std::io::Error::other(error.to_string()).into())
+}
+
 #[derive(Debug)]
 pub struct ElectronWebviewDispatcher {
   pub(crate) id: u32,
