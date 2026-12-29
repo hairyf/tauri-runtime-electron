@@ -686,7 +686,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 [[package]]
 name = "electron-rs"
 version = "0.1.0"
-source = "git+https://github.com/hairyf/electron-rs.git?rev=a207bcf7dee2e6b124873ce7546977121839029d#a207bcf7dee2e6b124873ce7546977121839029d"
+source = "git+https://github.com/hairyf/electron-rs.git?rev=49397d7c67fa77295960d5658c7e6ab7357ebf42#49397d7c67fa77295960d5658c7e6ab7357ebf42"
 dependencies = [
  "base64 0.22.1",
  "libc",
