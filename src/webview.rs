@@ -24,17 +24,21 @@ pub fn capture_webview(webview: &tauri::Webview<ElectronRuntime>) -> tauri::Resu
 
 #[cfg(feature = "tauri")]
 pub async fn terminate_renderer(
-  webview: &tauri::Webview<ElectronRuntime>, expected_url: &str, deadline: std::time::SystemTime,
+  webview: &tauri::Webview<ElectronRuntime>, expected_url: &str, valid_for: std::time::Duration,
 ) -> tauri::Result<Option<u32>> {
   let expected_url = expected_url.to_owned();
-  let deadline_ms = u64::try_from(
-    deadline.duration_since(std::time::SystemTime::UNIX_EPOCH)
-      .map_err(|error| std::io::Error::other(error.to_string()))?
-      .as_millis(),
-  ).map_err(|error| std::io::Error::other(error.to_string()))?;
+  let valid_for_ms = u64::try_from(valid_for.as_millis()).map_err(|error| std::io::Error::other(error.to_string()))?;
   let (client, webview_id) = crate::browser::route_async(webview, |view| Ok((view.context.ipc.client(), view.id))).await?;
-  client.call(electron_rs::rpc::webview::TerminateRenderer { webview_id, expected_url, deadline_ms })
-    .await.map_err(|error| std::io::Error::other(error.to_string()).into())
+  let context = client.call(electron_rs::rpc::webview::TerminationContext { webview_id })
+    .await.map_err(|error| std::io::Error::other(error.to_string()))?;
+  let deadline_monotonic_ms = context.monotonic_ms.saturating_add(valid_for_ms);
+  client.call(electron_rs::rpc::webview::TerminateRenderer {
+    webview_id,
+    expected_url,
+    expected_renderer_pid: context.renderer_pid,
+    expected_document_generation: context.document_generation,
+    deadline_monotonic_ms,
+  }).await.map_err(|error| std::io::Error::other(error.to_string()).into())
 }
 
 #[derive(Debug)]
