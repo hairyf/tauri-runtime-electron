@@ -26,12 +26,15 @@ pub fn capture_webview(webview: &tauri::Webview<ElectronRuntime>) -> tauri::Resu
 pub async fn terminate_renderer(
   webview: &tauri::Webview<ElectronRuntime>, expected_url: &str, valid_for: std::time::Duration,
 ) -> tauri::Result<Option<u32>> {
+  let started = std::time::Instant::now();
   let expected_url = expected_url.to_owned();
-  let valid_for_ms = u64::try_from(valid_for.as_millis()).map_err(|error| std::io::Error::other(error.to_string()))?;
   let (client, webview_id) = crate::browser::route_async(webview, |view| Ok((view.context.ipc.client(), view.id))).await?;
   let context = client.call(electron_rs::rpc::webview::TerminationContext { webview_id })
     .await.map_err(|error| std::io::Error::other(error.to_string()))?;
-  let deadline_monotonic_ms = context.monotonic_ms.saturating_add(valid_for_ms);
+  let Some(remaining) = valid_for.checked_sub(started.elapsed()) else { return Ok(None) };
+  if remaining.is_zero() { return Ok(None); }
+  let remaining_ms = u64::try_from(remaining.as_millis()).map_err(|error| std::io::Error::other(error.to_string()))?;
+  let deadline_monotonic_ms = context.monotonic_ms.saturating_add(remaining_ms);
   client.call(electron_rs::rpc::webview::TerminateRenderer {
     webview_id,
     expected_url,
