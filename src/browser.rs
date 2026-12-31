@@ -20,6 +20,22 @@ pub(crate) fn route<R: Send + 'static>(
 }
 
 #[cfg(feature = "tauri")]
+pub(crate) async fn route_async<R: Send + 'static>(
+  webview: &tauri::Webview<crate::ElectronRuntime>,
+  task: impl FnOnce(crate::ElectronWebviewDispatcher) -> tauri_runtime::Result<R> + Send + 'static,
+) -> tauri::Result<R> {
+  let (tx, rx) = tokio::sync::oneshot::channel();
+  webview.run_on_main_thread(move || {
+    let result = crate::new_window::WEBVIEW.with(|slot| slot.borrow().clone())
+      .ok_or_else(|| crate::runtime::create_webview_err("Electron webview route is unavailable".into()))
+      .and_then(task);
+    let _ = tx.send(result);
+  })?;
+  rx.await.map_err(|error| std::io::Error::other(error.to_string()))?
+    .map_err(Into::into)
+}
+
+#[cfg(feature = "tauri")]
 pub fn set_webview_trusted_origin(
   webview: &tauri::Webview<crate::ElectronRuntime>, origin: &str,
 ) -> tauri::Result<()> {

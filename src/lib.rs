@@ -78,7 +78,7 @@ pub use runtime::{
 };
 pub use webview::ElectronWebviewDispatcher;
 #[cfg(feature = "tauri")]
-pub use webview::capture_webview;
+pub use webview::{capture_webview, terminate_renderer};
 pub use window::ElectronWindowDispatcher;
 pub use window_builder::ElectronWindowBuilder;
 pub use window_handle::ElectronRuntimeHandle;
